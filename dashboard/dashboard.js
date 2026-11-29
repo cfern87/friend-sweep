@@ -780,6 +780,10 @@ function renderJob() {
       const { today, cap } = dailyUsage();
       pace.textContent = `Paced ${d.minSec || 30}–${d.maxSec || 60}s apart, like a person would · ${today} of ${cap} today (daily safety limit)`;
       body.appendChild(pace);
+      const background = document.createElement("div");
+      background.className = "jobpacing";
+      background.textContent = "Removal will continue running in the background, so it's safe to close this window. Keep the Facebook tab it opened open.";
+      body.appendChild(background);
     }
   }
   bar.appendChild(body);
