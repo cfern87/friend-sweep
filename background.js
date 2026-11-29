@@ -326,8 +326,9 @@ async function finishJob(job) {
     chrome.alarms.create(ALARM_CHAIN, { delayInMinutes: 0.5 });
     return;
   }
-  // Nobody asked for the tab an unattended run opened, so close it behind us.
-  if (job.auto && job.tabId != null) {
+  // Scan and removal jobs are done with the Facebook tab once they finish,
+  // however they were started.
+  if (job.tabId != null) {
     chrome.tabs.remove(job.tabId).catch(() => {});
   }
   chrome.alarms.create(ALARM_CLEANUP, { delayInMinutes: 0.5 });
