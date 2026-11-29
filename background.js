@@ -1554,14 +1554,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         if (job.type === "removal") {
           const { friends = {} } = await getStore("friends");
+          const { settings = {} } = await getStore("settings");
+          // Today's count and the daily safety limit, so the page can show the
+          // same progress the dashboard does.
+          const daily = {
+            today: removedToday(friends),
+            cap: settings.maxRemovalsPerDay || DEFAULT_DAILY_CAP,
+          };
           if (job.mode === "batch") {
             // Hand the content script the whole queue's friend records so it can
             // remove them all from this one tab.
             const list = job.queue.map((k) => friends[k]).filter(Boolean);
-            sendResponse({ job, friends: list, ...ids });
+            sendResponse({ job, friends: list, daily, ...ids });
           } else {
             const f = friends[job.current];
-            sendResponse({ job, friend: f || null, ...ids });
+            sendResponse({ job, friend: f || null, daily, ...ids });
           }
         } else {
           const { selfUrl } = await getStore("selfUrl");

@@ -39,18 +39,7 @@
   }
 
   function showOverlay(text) {
-    if (!overlay) {
-      overlay = document.createElement("div");
-      overlay.className = "friendsweep-overlay";
-      overlay.innerHTML =
-        '<div class="friendsweep-overlay-card" role="alertdialog" aria-live="assertive">' +
-        '<div class="friendsweep-overlay-brand">Not Another Friend Sweeper</div>' +
-        '<div class="friendsweep-overlay-title"></div>' +
-        '<div class="friendsweep-overlay-sub"></div>' +
-        '<div class="friendsweep-overlay-status"></div>' +
-        "</div>";
-      document.documentElement.appendChild(overlay);
-    }
+    ensureOverlay();
     const finished = /^done\b/i.test(text);
     overlay.classList.toggle("is-done", finished);
     overlay.querySelector(".friendsweep-overlay-title").textContent = finished
@@ -60,13 +49,200 @@
       ? ""
       : "Closing this window or tab stops the removal partway through. Leave it open and don't click on the page; it will tell you when it's finished.";
     overlay.querySelector(".friendsweep-overlay-status").textContent = text;
+    renderProgress();
+  }
+
+  function ensureOverlay() {
+    if (!overlay) {
+      overlay = document.createElement("div");
+      overlay.className = "friendsweep-overlay";
+      overlay.innerHTML =
+        '<div class="friendsweep-overlay-card" role="alertdialog">' +
+        '<div class="friendsweep-overlay-brand">Not Another Friend Sweeper</div>' +
+        '<div class="friendsweep-overlay-title"></div>' +
+        '<div class="friendsweep-overlay-sub"></div>' +
+        '<div class="friendsweep-progress">' +
+        '<div class="friendsweep-progress-bar"><span class="ok"></span><span class="bad"></span></div>' +
+        '<div class="friendsweep-progress-stats"></div>' +
+        '<div class="friendsweep-progress-next"></div>' +
+        '<div class="friendsweep-progress-daily"></div>' +
+        '<div class="friendsweep-progress-actions">' +
+        '<button type="button" class="friendsweep-progress-toggle" aria-expanded="false">Show who\'s left</button>' +
+        '<button type="button" class="friendsweep-progress-stop">Stop removing</button>' +
+        "</div>" +
+        '<ul class="friendsweep-progress-list" hidden></ul>' +
+        "</div>" +
+        '<div class="friendsweep-overlay-status" aria-live="polite"></div>' +
+        "</div>";
+      overlay.querySelector(".friendsweep-progress-toggle").addEventListener("click", toggleProgressList);
+      overlay.querySelector(".friendsweep-progress-stop").addEventListener("click", stopRemoval);
+      document.documentElement.appendChild(overlay);
+      // Rows may have been queued before the overlay existed.
+      if (progress) progress.items.forEach((item) => overlay.querySelector(".friendsweep-progress-list").appendChild(item.el));
+    }
   }
 
   function hideHud() {
     if (hud) hud.remove();
     hud = null;
+    stopProgressTimer();
+    progress = null;
     if (overlay) overlay.remove();
     overlay = null;
+  }
+
+  // ------------------------------------------------------------- progress
+  // The live progress panel inside the removal overlay. It mirrors the
+  // dashboard's removal banner: how many are done, failed and left, the
+  // countdown to the next friend, and today's count against the daily safety
+  // limit. Each row of the list is one friend in the queue.
+
+  let progress = null; // { items: [{ name, state, el }], current, nextAt, dailyStart, dailyCap, paceSec, finished }
+  let progressTimer = null;
+
+  const PROGRESS_LABELS = {
+    waiting: "waiting",
+    working: "removing…",
+    removed: "removed ✓",
+    failed: "failed ✗",
+    skipped: "skipped",
+  };
+
+  function startProgress(names, daily, paceSec) {
+    stopProgressTimer();
+    ensureOverlay();
+    const list = overlay.querySelector(".friendsweep-progress-list");
+    const items = names.map((name) => {
+      const li = document.createElement("li");
+      const nameEl = document.createElement("span");
+      nameEl.className = "friendsweep-progress-name";
+      nameEl.textContent = name || "Friend";
+      const stateEl = document.createElement("span");
+      stateEl.className = "friendsweep-progress-state";
+      li.append(nameEl, stateEl);
+      if (list) list.appendChild(li);
+      return { name: name || "Friend", state: "waiting", el: li, stateEl, error: "" };
+    });
+    progress = {
+      items,
+      current: -1,
+      nextAt: 0,
+      dailyStart: (daily && daily.today) || 0,
+      dailyCap: (daily && daily.cap) || 0,
+      paceSec: paceSec || 0,
+      finished: false,
+    };
+    progressTimer = setInterval(renderProgress, 250);
+    renderProgress();
+  }
+
+  // Legacy one-friend-per-tab flow: this tab only sees the current friend, so
+  // the totals come from the job and there is no per-friend list to show.
+  function startSingleProgress(name, job, daily) {
+    const p = (job && job.progress) || {};
+    const finishedSoFar = (p.done || 0) + (p.failed || 0);
+    const total = Math.max(p.total || 0, finishedSoFar + 1);
+    startProgress(Array.from({ length: total }, (_, i) => (i === finishedSoFar ? name : "")), daily, 0);
+    progress.noList = true;
+    progress.items.forEach((item, i) => {
+      if (i < (p.done || 0)) item.state = "removed";
+      else if (i < finishedSoFar) item.state = "failed";
+    });
+    progress.items[finishedSoFar].state = "working";
+    progress.current = finishedSoFar;
+    if (job && job.nextStepAt > Date.now()) progress.nextAt = job.nextStepAt;
+    renderProgress();
+  }
+
+  function setItemState(index, state, error) {
+    if (!progress || !progress.items[index]) return;
+    const item = progress.items[index];
+    item.state = state;
+    item.error = error || "";
+    item.el.dataset.state = state;
+    item.stateEl.textContent = PROGRESS_LABELS[state] || state;
+    item.el.title = state === "failed" && item.error ? item.error : "";
+    renderProgress();
+  }
+
+  function stopProgressTimer() {
+    if (progressTimer) clearInterval(progressTimer);
+    progressTimer = null;
+  }
+
+  function fmtDuration(sec) {
+    if (sec < 60) return `${Math.max(0, Math.round(sec))}s`;
+    const m = Math.floor(sec / 60);
+    const s = Math.round(sec % 60);
+    if (m < 60) return `${m}m ${String(s).padStart(2, "0")}s`;
+    return `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
+
+  function renderProgress() {
+    if (!overlay || !progress) return;
+    const p = progress;
+    const items = p.items;
+    const total = items.length;
+    const count = (state) => items.filter((i) => i.state === state).length;
+    const done = count("removed");
+    const failed = count("failed");
+    const left = total - done - failed - count("skipped");
+    const pct = (n) => (total ? `${(100 * n) / total}%` : "0%");
+
+    const bar = overlay.querySelector(".friendsweep-progress-bar");
+    bar.firstElementChild.style.width = pct(done);
+    bar.lastElementChild.style.width = pct(failed);
+
+    const now = Date.now();
+    const parts = [`${done} of ${total} removed`];
+    if (failed) parts.push(`${failed} failed`);
+    if (left > 0) parts.push(`${left} left`);
+    if (left > 0 && p.paceSec) parts.push(`about ${fmtDuration(left * p.paceSec)} to go`);
+    overlay.querySelector(".friendsweep-progress-stats").textContent = parts.join(" · ");
+
+    let next = "";
+    if (p.finished) next = "Finished";
+    else if (p.current >= 0 && items[p.current]) next = `Removing ${items[p.current].name}…`;
+    else if (p.nextAt > now) next = `Next friend in ${fmtDuration((p.nextAt - now) / 1000)}`;
+    else if (left > 0) next = "Next friend up now";
+    overlay.querySelector(".friendsweep-progress-next").textContent = next;
+
+    const daily = p.dailyCap
+      ? `Today: ${p.dailyStart + done} of ${p.dailyCap} (daily safety limit)`
+      : "";
+    overlay.querySelector(".friendsweep-progress-daily").textContent = daily;
+
+    const stop = overlay.querySelector(".friendsweep-progress-stop");
+    stop.hidden = p.finished;
+    const toggle = overlay.querySelector(".friendsweep-progress-toggle");
+    toggle.hidden = !total || p.noList;
+    overlay.querySelector(".friendsweep-progress").classList.toggle("is-finished", p.finished);
+  }
+
+  function toggleProgressList() {
+    if (!overlay) return;
+    const list = overlay.querySelector(".friendsweep-progress-list");
+    const toggle = overlay.querySelector(".friendsweep-progress-toggle");
+    const open = list.hidden;
+    list.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? "Hide list" : "Show who's left";
+    if (open && progress) {
+      // Keep the friend being worked on in view.
+      const cur = progress.items[progress.current];
+      if (cur) cur.el.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  async function stopRemoval() {
+    if (!confirm("Stop removing friends?\n\nAnyone already removed stays removed.")) return;
+    const stop = overlay && overlay.querySelector(".friendsweep-progress-stop");
+    if (stop) {
+      stop.disabled = true;
+      stop.textContent = "Stopping…";
+    }
+    // The background worker tells this tab to abort, which clears the overlay.
+    await send({ cmd: "cancelJob" });
   }
 
   // ------------------------------------------------------------- helpers
@@ -871,10 +1047,13 @@
     return m ? m[1] : null;
   }
 
-  async function runUnfriend(friend) {
+  async function runUnfriend(friend, job, daily) {
     removalOverlay = true;
+    startSingleProgress(friend.name, job, daily);
     showHud(`removing ${friend.name}…`);
+    const markRemoved = () => progress && setItemState(progress.current, "removed");
     const fail = async (error) => {
+      if (progress) setItemState(progress.current, "failed", error);
       showHud(`could not remove ${friend.name}: ${error}`);
       await send({ cmd: "removalResult", friendKey: friend.key, ok: false, error });
       await sleep(2500);
@@ -887,6 +1066,7 @@
 
     // Already not a friend? (deactivated, previously removed, etc.)
     if (findByText(main, ["button"], /^add friend$/i)) {
+      markRemoved();
       return send({
         cmd: "removalResult",
         friendKey: friend.key,
@@ -903,6 +1083,7 @@
     if (G && targetId && (await G.waitForReady(10000))) {
       const res = await G.unfriend(targetId);
       if (res.ok) {
+        markRemoved();
         showHud(`removed ${friend.name}`);
         await send({ cmd: "removalResult", friendKey: friend.key, ok: true });
         await sleep(1500);
@@ -962,6 +1143,7 @@
     );
     if (!verified) return fail("could not verify removal");
 
+    markRemoved();
     showHud(`removed ${friend.name}`);
     await send({ cmd: "removalResult", friendKey: friend.key, ok: true });
     await sleep(2000);
@@ -973,12 +1155,14 @@
   // is one lightweight request; pacing between them is the safety valve. If the
   // API path isn't available, hand back to the background worker to run the
   // legacy per-profile flow.
-  async function runRemovalBatch(friends, job) {
+  async function runRemovalBatch(friends, job, daily) {
     const G = window.FriendSweepGraph;
     const delays = (job && job.delays) || { minSec: 20, maxSec: 45 };
     const total = friends.length;
+    const avgPaceSec = (delays.minSec + delays.maxSec) / 2;
 
     removalOverlay = true;
+    startProgress(friends.map((f) => f.name || f.key), daily, avgPaceSec);
     showHud(`removing ${total} friend${total === 1 ? "" : "s"} via API… don't touch this tab`);
     log("batch removal starting for", total, "friend(s)");
 
@@ -1018,6 +1202,8 @@
       if (aborted) break;
       const friend = friends[i];
       if (!friend) continue;
+      if (progress) progress.current = i;
+      setItemState(i, "working");
 
       let targetId = friendNumericId(friend);
       let resolvedId = null;
@@ -1062,6 +1248,8 @@
         failed++;
         warn("failed to remove", friend.name || friend.key, "—", res.error);
       }
+      setItemState(i, res.ok ? "removed" : "failed", res.error);
+      if (progress) progress.current = -1;
       await send({
         cmd: "removalResult",
         friendKey: friend.key,
@@ -1077,12 +1265,19 @@
       // Pace between removals (no wait after the last one). Randomized, from the
       // user's removal-delay settings, to stay human-ish and avoid soft blocks.
       if (i < friends.length - 1 && !aborted) {
-        await sleep(jitter(delays.minSec * 1000, delays.maxSec * 1000));
+        const wait = jitter(delays.minSec * 1000, delays.maxSec * 1000);
+        if (progress) progress.nextAt = Date.now() + wait;
+        await sleep(wait);
       }
     }
 
     if (aborted) return; // cancel already cleared the job and hid the HUD
 
+    if (progress) {
+      progress.finished = true;
+      progress.current = -1;
+      progress.nextAt = 0;
+    }
     await send({ cmd: "removalBatchComplete" });
     showHud(
       `done — removed ${done} friend${done === 1 ? "" : "s"}${failed ? `, ${failed} failed` : ""}. You can close this tab.`
@@ -1125,9 +1320,9 @@
         await runEngagementScan(job, resp.selfUrl);
       } else if (job.type === "removal") {
         if (job.mode === "batch") {
-          await runRemovalBatch(resp.friends || [], job);
+          await runRemovalBatch(resp.friends || [], job, resp.daily);
         } else if (resp.friend) {
-          await runUnfriend(resp.friend);
+          await runUnfriend(resp.friend, job, resp.daily);
         }
       }
     } catch (e) {

@@ -87,3 +87,151 @@
   padding: 12px 16px;
   overflow-wrap: anywhere;
 }
+
+/* Live progress inside the removal overlay: a bar, counts, the countdown to
+   the next friend, today's count against the daily safety limit, and an
+   optional list of who's left. Mirrors the dashboard's removal banner. */
+.friendsweep-progress {
+  margin: 0 0 18px;
+  text-align: left;
+}
+
+.friendsweep-progress[hidden],
+.friendsweep-progress-list[hidden],
+.friendsweep-progress-toggle[hidden],
+.friendsweep-progress-stop[hidden] {
+  display: none !important;
+}
+
+.friendsweep-progress-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.friendsweep-progress-bar .ok {
+  background: #3fb950;
+  transition: width 0.4s ease;
+}
+
+.friendsweep-progress-bar .bad {
+  background: #f85149;
+  transition: width 0.4s ease;
+}
+
+.friendsweep-progress-stats {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.friendsweep-progress-next {
+  font-size: 15px;
+  opacity: 0.9;
+  min-height: 1.4em;
+  margin-bottom: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.friendsweep-progress-daily {
+  font-size: 13px;
+  opacity: 0.7;
+  min-height: 1.2em;
+}
+
+.friendsweep-progress-daily:empty,
+.friendsweep-progress-next:empty {
+  display: none;
+}
+
+.friendsweep-progress-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.friendsweep-progress-actions button {
+  font: 600 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  border-radius: 8px;
+  padding: 9px 14px;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+
+.friendsweep-progress-actions button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.friendsweep-progress-actions button:focus-visible {
+  outline: 2px solid #f0b429;
+  outline-offset: 2px;
+}
+
+.friendsweep-progress-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.friendsweep-progress-stop {
+  border-color: rgba(248, 81, 73, 0.7) !important;
+  color: #ffb4ae !important;
+}
+
+.friendsweep-progress-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 6px 0 0;
+  max-height: 220px;
+  overflow-y: auto;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.friendsweep-progress-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 4px;
+  font-size: 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.friendsweep-progress-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.friendsweep-progress-state {
+  flex: none;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+.friendsweep-progress-list li[data-state="working"] {
+  font-weight: 700;
+}
+
+.friendsweep-progress-list li[data-state="working"] .friendsweep-progress-state {
+  opacity: 1;
+  color: #f0b429;
+}
+
+.friendsweep-progress-list li[data-state="removed"] .friendsweep-progress-state {
+  color: #3fb950;
+  opacity: 1;
+}
+
+.friendsweep-progress-list li[data-state="failed"] .friendsweep-progress-state {
+  color: #f85149;
+  opacity: 1;
+}
+
+.friendsweep-progress.is-finished .friendsweep-progress-bar {
+  opacity: 0.85;
+}
