@@ -162,6 +162,9 @@ a.dailymeter:hover #dailyText { text-decoration: underline; }
 .jobbar.error { background: var(--danger-subtle); border-color: #f5c2bd; }
 .jobbar.finished { background: var(--brand-subtle); border-color: #b5e0c8; }
 .jobbar.queued { background: var(--warning-subtle); border-color: #f0d68a; }
+.jobbar.queuebar { margin-top: -2px; background: var(--sunken); border-color: var(--border); }
+.queueitem { display: flex; align-items: center; gap: 10px; }
+.queueitem > span { flex: 1; min-width: 0; }
 .jobbar .jobbody { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
 .jobbar .jobactions { display: flex; gap: 8px; align-items: center; margin-left: auto; }
 .jobprogress { display: flex; height: 6px; border-radius: 999px; background: rgba(17, 24, 39, 0.08); overflow: hidden; max-width: 520px; }

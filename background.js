@@ -158,6 +158,8 @@ async function beginJob(job, opts = {}) {
   if (opts.chain && opts.chain.length) job.chain = opts.chain;
   if (opts.auto) job.auto = true;
   if (opts.inbound) job.inbound = opts.inbound;
+  // A previous job's cleanup timer must not clear this one early.
+  await chrome.alarms.clear(ALARM_CLEANUP);
   await setJob(job);
   await logPut({
     id: job.logId,
@@ -340,23 +342,27 @@ async function cleanupFinishedJob() {
   const job = await getJob();
   if (!job || job.status !== "finished") return;
   await clearJob();
+  await pumpQueue();
 }
 
-// Run the next scan of a chained (scheduled) run.
-async function runChainStep() {
-  const job = await getJob();
-  if (!job || !Array.isArray(job.chain) || !job.chain.length) return;
-  const chain = job.chain.slice();
-  const type = chain.shift();
-  const opts = {
-    chain,
-    auto: job.auto,
-    days: job.chainDays || job.days,
-    tabId: job.tabId,
-    inbound: job.inbound || null,
-  };
-  await clearJob();
-  await startScanByType(type, opts);
+// Run the next scan of a chained (scheduled) run. It holds the job slot from
+// the moment the old record is cleared, so queued work can't slip in between.
+function runChainStep() {
+  return withJobSlot(async () => {
+    const job = await getJob();
+    if (!job || !Array.isArray(job.chain) || !job.chain.length) return;
+    const chain = job.chain.slice();
+    const type = chain.shift();
+    const opts = {
+      chain,
+      auto: job.auto,
+      days: job.chainDays || job.days,
+      tabId: job.tabId,
+      inbound: job.inbound || null,
+    };
+    await clearJob();
+    await startScanByType(type, opts);
+  });
 }
 
 function startScanByType(type, opts) {
@@ -368,22 +374,25 @@ function startScanByType(type, opts) {
 }
 
 // Start the scans a webhook asked for (inbound.js). Never while another job is
-// running — the poller already checks, this is the backstop.
-async function startScansForWebhook(command, { days, inbound }) {
-  const job = await getJob();
-  if (jobActive(job)) return { ok: false, error: "Another job is running." };
-  await clearJob();
-  const chain = {
-    "scan.friends": ["friendScan"],
-    "scan.engagement": ["engagementScan"],
-    "scan.all": ["friendScan", "engagementScan"],
-  }[command];
-  if (!chain) return { ok: false, error: "Unknown scan." };
-  const { settings = {} } = await getStore("settings");
-  const first = chain.shift();
-  const d = days || settings.scanDays || 30;
-  await startScanByType(first, { chain, inbound, days: d, chainDays: d });
-  return { ok: true };
+// running or work is queued ahead of it — the poller already checks, this is
+// the backstop.
+function startScansForWebhook(command, { days, inbound }) {
+  return withJobSlot(async () => {
+    const busy = slotTaken(await getJob()) || (await getQueue()).length > 0;
+    if (busy) return { ok: false, error: "Another job is running." };
+    const chain = {
+      "scan.friends": ["friendScan"],
+      "scan.engagement": ["engagementScan"],
+      "scan.all": ["friendScan", "engagementScan"],
+    }[command];
+    if (!chain) return { ok: false, error: "Unknown scan." };
+    await clearJob();
+    const { settings = {} } = await getStore("settings");
+    const first = chain.shift();
+    const d = days || settings.scanDays || 30;
+    await startScanByType(first, { chain, inbound, days: d, chainDays: d });
+    return { ok: true };
+  });
 }
 
 // ---------------------------------------------------------------- tabs
@@ -412,6 +421,150 @@ async function openJobTab(url, preferTabId) {
 
 function sendToTab(tabId, msg) {
   return chrome.tabs.sendMessage(tabId, msg).catch(() => null);
+}
+
+// ---------------------------------------------------------------- queue
+//
+// One Facebook tab, one job at a time. A scan or removal that arrives while
+// another job holds the tab waits in `jobQueue` (chrome.storage.local) and
+// starts as soon as the tab is free. The queue is first in, first out.
+//
+// Collision rule: a friend can be in only one removal at a time. A removal
+// whose selection includes someone already in the removal underway or a queued
+// one is refused whole, with an error naming them, so nobody is sent twice.
+// A scan is refused only when the same scan is already running or waiting.
+
+const QUEUE_KEY = "jobQueue";
+
+let queueLock = Promise.resolve();
+function withQueueLock(fn) {
+  const run = queueLock.then(fn, fn);
+  queueLock = run.catch(() => {});
+  return run;
+}
+
+// Serializes starting a job, so two starts can't both see the tab as free.
+// Anything that writes a new job record runs inside it.
+let slotLock = Promise.resolve();
+function withJobSlot(fn) {
+  const run = slotLock.then(fn, fn);
+  slotLock = run.catch(() => {});
+  return run;
+}
+
+// A job record exists until it is cleared, so the tab is taken exactly while
+// one does. A failed job keeps its record until it's dismissed: nothing else
+// goes on automatically after an error.
+function slotTaken(job) {
+  return !!job;
+}
+
+async function getQueue() {
+  const { [QUEUE_KEY]: queue = [] } = await getStore(QUEUE_KEY);
+  return queue;
+}
+
+// Friends a removal still means to remove, mapped to where each one waits.
+// The batch underway counts only the friends it hasn't settled yet.
+function removalsInFlight(job, queue) {
+  const held = new Map();
+  if (job && job.type === "removal" && jobActive(job)) {
+    const settled = new Set([...(job.done || []), ...(job.failed || []).map((f) => f.key)]);
+    for (const k of job.queue || []) if (!settled.has(k)) held.set(k, "underway");
+    if (job.current) held.set(job.current, "underway");
+  }
+  for (const item of queue) {
+    if (item.kind !== "removal") continue;
+    for (const k of item.friendKeys || []) if (!held.has(k)) held.set(k, "queued");
+  }
+  return held;
+}
+
+function nameList(names) {
+  const shown = names.slice(0, 5).join(", ");
+  return names.length > 5 ? `${shown} and ${names.length - 5} more` : shown;
+}
+
+// The dashboard's scan and removal buttons come through here. The item starts
+// at once if the tab is free; otherwise it waits its turn in the queue.
+async function requestJob(item) {
+  const id = newId();
+  const refusal = await withQueueLock(async () => {
+    const job = await getJob();
+    const queue = await getQueue();
+    if (item.kind === "removal") {
+      const held = removalsInFlight(job, queue);
+      const clash = [...new Set(item.friendKeys || [])].filter((k) => held.has(k));
+      if (clash.length) {
+        const { friends = {} } = await getStore("friends");
+        const names = clash.map((k) => (friends[k] && friends[k].name) || "someone");
+        const where = held.get(clash[0]) === "queued"
+          ? "waiting in the queue"
+          : "being removed right now";
+        return `${nameList(names)} ${names.length === 1 ? "is" : "are"} already in a removal that's ${where}. ` +
+          "Someone can only be in one removal at a time, so leave them out of this selection, or stop that removal first.";
+      }
+    } else if (
+      (job && job.type === item.type && jobActive(job)) ||
+      queue.some((q) => q.kind === "scan" && q.type === item.type)
+    ) {
+      return `${JOB_LABELS[item.type]} is already running or waiting to run.`;
+    }
+    await setStore({ [QUEUE_KEY]: queue.concat({ ...item, id, queuedAt: Date.now() }) });
+    return null;
+  });
+  if (refusal) return { ok: false, error: refusal };
+  const answer = await pumpQueue(id);
+  return answer || { ok: true, queued: true };
+}
+
+// Start queued work, oldest first, for as long as the tab is free. `forId` is a
+// request still waiting for its own answer: its start result is returned.
+function pumpQueue(forId) {
+  return withJobSlot(async () => {
+    let answer = null;
+    for (;;) {
+      const next = await withQueueLock(async () => {
+        if (slotTaken(await getJob())) return null;
+        const queue = await getQueue();
+        if (!queue.length) return null;
+        await setStore({ [QUEUE_KEY]: queue.slice(1) });
+        return queue[0];
+      });
+      if (!next) return answer;
+      let res;
+      try {
+        res = await startQueuedItem(next);
+      } catch (e) {
+        res = { ok: false, error: String((e && e.message) || e).slice(0, 200) };
+      }
+      if (next.id === forId) answer = res;
+      else if (!res.ok) await logRefusedStart(next, res.error);
+    }
+  });
+}
+
+function startQueuedItem(item) {
+  if (item.kind === "removal") return prepareRemoval(item.friendKeys || []);
+  return startScanByType(item.type, { days: item.days }).then(() => ({ ok: true }));
+}
+
+// A queued item that couldn't start (say, the daily limit was reached by the
+// time its turn came) is recorded in the activity log, since no one is waiting
+// on its answer.
+async function logRefusedStart(item, error) {
+  const kind = item.kind === "removal" ? "removal" : item.type;
+  const now = Date.now();
+  await logPut({
+    id: newId(),
+    kind,
+    trigger: "manual",
+    startedAt: item.queuedAt || now,
+    finishedAt: now,
+    status: "error",
+    summary: `${JOB_LABELS[kind]} didn't start`,
+    error: error || "Refused",
+  });
 }
 
 // ---------------------------------------------------------------- jobs
@@ -488,7 +641,9 @@ function removedToday(friends) {
   ).length;
 }
 
-async function startRemoval(friendKeys) {
+// Builds and queues a removal batch, starting it (after its undo window) when
+// the tab is free. Called from the queue, so it runs with the job slot held.
+async function prepareRemoval(friendKeys) {
   const { friends = {}, settings = {} } = await getStore(["friends", "settings"]);
   const cap = settings.maxRemovalsPerRun || 20;
   let queue = friendKeys
@@ -716,6 +871,8 @@ let ticking = null;
 function onTick() {
   if (!ticking) {
     ticking = (async () => {
+      // Backstop: if the tab is free and work is waiting, start it now.
+      await pumpQueue().catch((e) => console.warn("[NAFS] queue tick:", e));
       await runDueSchedule().catch((e) => console.warn("[NAFS] schedule tick:", e));
       await FriendInbound.poll();
     })().finally(() => (ticking = null));
@@ -1117,7 +1274,7 @@ FriendSync.init({
 });
 
 FriendInbound.init({
-  isBusy: async () => jobActive(await getJob()),
+  isBusy: async () => slotTaken(await getJob()) || (await getQueue()).length > 0,
   deviceId,
   startScans: startScansForWebhook,
   logRequest: ({ command, label, status, error }) =>
@@ -1173,21 +1330,21 @@ async function runScheduledScan(force) {
     return;
   }
 
-  const job = await getJob();
-  if (jobActive(job)) {
-    // Something is already driving a Facebook tab — a manual scan, a webhook,
-    // or the previous scheduled run still going. Don't fight it: the run stays
-    // due and the next tick after the job ends starts it.
-    return;
-  }
-  await clearJob();
+  await withJobSlot(async () => {
+    // Something already holds the Facebook tab, or work is queued for it — a
+    // manual scan, a webhook, a removal, or the previous scheduled run still
+    // going. Don't fight it: the run stays due and a later tick starts it.
+    const busy = slotTaken(await getJob()) || (await getQueue()).length > 0;
+    if (busy) return;
+    await clearJob();
 
-  const chain = sched.scans.slice();
-  const first = chain.shift();
-  sched.lastRunAt = Date.now();
-  if (sched.enabled) sched.nextRunAt = Date.now() + period;
-  await setStore({ schedule: sched });
-  await startScanByType(first, { chain, auto: true, days: sched.days, chainDays: sched.days });
+    const chain = sched.scans.slice();
+    const first = chain.shift();
+    sched.lastRunAt = Date.now();
+    if (sched.enabled) sched.nextRunAt = Date.now() + period;
+    await setStore({ schedule: sched });
+    await startScanByType(first, { chain, auto: true, days: sched.days, chainDays: sched.days });
+  });
 }
 
 // ---------------------------------------------------------------- messages
@@ -1275,29 +1432,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
 
       // ---- from the dashboard / popup
+      // Scans and removals queue behind whatever holds the tab; see requestJob.
       case "startFriendScan":
-        if (jobActive(await getJob())) {
-          sendResponse({ ok: false, error: "Another job is running. Wait for it to finish, or cancel it from its banner." });
-          break;
-        }
-        await startFriendScan();
-        sendResponse({ ok: true });
+        sendResponse(await requestJob({ kind: "scan", type: "friendScan" }));
         break;
       case "startEngagementScan":
-        if (jobActive(await getJob())) {
-          sendResponse({ ok: false, error: "Another job is running. Wait for it to finish, or cancel it from its banner." });
-          break;
-        }
-        await startEngagementScan({ days: msg.days });
-        sendResponse({ ok: true });
+        sendResponse(await requestJob({ kind: "scan", type: "engagementScan", days: msg.days }));
         break;
       case "startRemoval":
-        if (jobActive(await getJob())) {
-          sendResponse({ ok: false, error: "Another job is running. Wait for it to finish, or cancel it from its banner." });
-          break;
-        }
-        sendResponse(await startRemoval(msg.friendKeys || []));
+        sendResponse(await requestJob({ kind: "removal", friendKeys: msg.friendKeys || [] }));
         break;
+      case "cancelQueued": {
+        // Takes one waiting item out of the queue. Nothing was started for it.
+        await withQueueLock(async () => {
+          const queue = await getQueue();
+          await setStore({ [QUEUE_KEY]: queue.filter((q) => q.id !== msg.id) });
+        });
+        sendResponse({ ok: true });
+        break;
+      }
       case "runQueuedNow":
         await runQueuedRemovalNow();
         sendResponse({ ok: true });
@@ -1317,6 +1470,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           });
         }
         await clearJob();
+        await pumpQueue();
         sendResponse({ ok: true });
         break;
       }
@@ -1435,7 +1589,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // Clears the result banner for a job that already ended. Never touches
         // a running job — cancelling is a separate, explicit action.
         const job = await getJob();
-        if (job && !jobActive(job)) await clearJob();
+        if (job && !jobActive(job)) {
+          await clearJob();
+          await pumpQueue();
+        }
         sendResponse({ ok: true });
         break;
       }
@@ -1503,6 +1660,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.alarms.clear(ALARM_REMOVAL);
         await chrome.alarms.clear(ALARM_CLEANUP);
         await chrome.alarms.clear(ALARM_CHAIN);
+        await chrome.storage.local.remove(QUEUE_KEY);
         await FriendSync.wipeEverywhere();
         await chrome.storage.local.remove(LOG_KEY);
         sendResponse({ ok: true });
@@ -1510,7 +1668,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       case "runScheduleNow": {
         const job = await getJob();
-        if (jobActive(job)) {
+        if (slotTaken(job) || (await getQueue()).length) {
           sendResponse({ ok: false, error: "A job is already running. Wait for it to finish, or cancel it from its banner." });
           break;
         }

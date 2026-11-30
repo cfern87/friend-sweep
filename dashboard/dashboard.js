@@ -23,6 +23,8 @@ let engagement = {};
 let settings = {};
 let schedule = null;
 let job = null;
+// Scans and removals waiting for the Facebook tab (background.js `jobQueue`).
+let queue = [];
 let syncState = null;
 // This browser's Google Drive link (sync.js `fsDrive`), and the auth details
 // the worker reports for it (drive.js).
@@ -142,7 +144,7 @@ async function load() {
   // Pull from other browsers now rather than waiting for the next change.
   chrome.runtime.sendMessage({ cmd: "syncNow" }).catch(() => {});
   const data = await chrome.storage.local.get([
-    "friends", "engagement", "settings", "job", "schedule", "syncState", "docIds", "fsDrive", "lastEngagementScan",
+    "friends", "engagement", "settings", "job", "jobQueue", "schedule", "syncState", "docIds", "fsDrive", "lastEngagementScan",
   ]);
   drive = data.fsDrive || null;
   loadDrive();
@@ -150,6 +152,8 @@ async function load() {
   engagement = data.engagement || {};
   settings = Object.assign({}, SETTINGS_DEFAULTS, data.settings || {});
   job = data.job || null;
+  queue = data.jobQueue || [];
+  renderQueue();
   syncState = data.syncState || null;
   docIds = data.docIds || {};
   lastEngagementScan = data.lastEngagementScan || null;
@@ -614,9 +618,10 @@ function selectionSplit() {
 function updateActionButtons() {
   const { open, unprotectable } = selectionSplit();
 
+  // Removals queue behind a running scan (or removal), so this stays enabled.
   const btn = $("btnRemove");
   btn.textContent = `Remove selected (${open.length})`;
-  btn.disabled = open.length === 0 || jobIsActive();
+  btn.disabled = open.length === 0;
 
   // Protect/unprotect are local storage changes, so they're fine mid-job.
   const pBtn = $("btnProtect");
@@ -1010,8 +1015,8 @@ $("scanDays").addEventListener("change", () => {
 $("btnRemove").addEventListener("click", () => {
   // Protected friends can sit in the selection, but protection still wins:
   // they're held back here and again in the background worker.
-  const { open: queue, unprotectable } = selectionSplit();
-  if (confirmAndRemove(queue, unprotectable.length)) {
+  const { open: selection, unprotectable } = selectionSplit();
+  if (confirmAndRemove(selection, unprotectable.length)) {
     selected.clear();
     updateActionButtons();
   }
@@ -1019,16 +1024,12 @@ $("btnRemove").addEventListener("click", () => {
 
 // Confirm, then queue a removal. Shared by the table and review mode. Returns
 // whether it went ahead.
-function confirmAndRemove(queue, skipped = 0) {
-  if (!queue.length) return false;
-  if (jobIsActive()) {
-    alert("Another job is running. Wait for it to finish, or cancel it from its banner.");
-    return false;
-  }
-  const names = queue.map((k) => friends[k] && friends[k].name).filter(Boolean);
+function confirmAndRemove(selection, skipped = 0) {
+  if (!selection.length) return false;
+  const names = selection.map((k) => friends[k] && friends[k].name).filter(Boolean);
   const preview = names.slice(0, 8).join(", ") + (names.length > 8 ? "…" : "");
   const cap = settings.maxRemovalsPerRun;
-  const capNote = queue.length > cap ? ` (capped at ${cap} this run)` : "";
+  const capNote = selection.length > cap ? ` (capped at ${cap} this run)` : "";
   const a = account || {};
   if (!a.isPro && (a.removalsRemaining ?? 0) === 0) {
     upgradePrompt(`You've used all ${a.removalsLimit ?? 40} free removals this month.`);
@@ -1043,18 +1044,18 @@ function confirmAndRemove(queue, skipped = 0) {
     $("setMaxPerDay").focus();
     return false;
   }
-  const dayNote = leftToday < Math.min(queue.length, cap)
+  const dayNote = leftToday < Math.min(selection.length, cap)
     ? `\n\nDaily safety limit: only ${leftToday} more today, so the rest wait for tomorrow (you can raise the limit in Settings).`
     : "";
   const allowanceNote =
-    !a.isPro && a.removalsRemaining < Math.min(queue.length, cap)
+    !a.isPro && a.removalsRemaining < Math.min(selection.length, cap)
       ? `\n\nFree plan: only ${a.removalsRemaining} more removals this month, so the rest of the selection will be held back.`
       : "";
   const skipNote = skipped
     ? `\n\n${skipped} protected ${skipped === 1 ? "friend" : "friends"} in the selection will be skipped — use "Unprotect selected" first if you meant to include them.`
     : "";
-  if (!confirm(`Unfriend ${queue.length} people${capNote}?\n\n${preview}${skipNote}${dayNote}${allowanceNote}\n\n${undoNote()}`)) return false;
-  runCmd({ cmd: "startRemoval", friendKeys: queue });
+  if (!confirm(`Unfriend ${selection.length} people${capNote}?\n\n${preview}${skipNote}${dayNote}${allowanceNote}\n\n${waitNote()}${undoNote()}`)) return false;
+  runCmd({ cmd: "startRemoval", friendKeys: selection });
   return true;
 }
 
@@ -1414,6 +1415,66 @@ function jobIsActive() {
   return !!(job && (job.status === "running" || job.status === "queued"));
 }
 
+// Says so in the confirm box when the removal won't start straight away.
+function waitNote() {
+  if (!job && !queue.length) return "";
+  if (job && job.status === "error") {
+    return "The failed job above has to be dismissed first, so this waits in the queue.\n\n";
+  }
+  return "Another job is using the Facebook tab, so this waits in the queue and starts when that one finishes.\n\n";
+}
+
+// Scans and removals waiting for the Facebook tab, oldest first. Each can be
+// taken out before it starts. Collisions are refused by the worker, with a
+// message saying who is already in another removal.
+const QUEUE_SCAN_LABELS = { friendScan: "Scan friends", engagementScan: "Scan engagement" };
+
+function queueItemLabel(item) {
+  if (item.kind === "removal") {
+    const keys = item.friendKeys || [];
+    const names = keys.map((k) => friends[k] && friends[k].name).filter(Boolean);
+    const shown = names.slice(0, 4).join(", ") + (names.length > 4 ? ` and ${names.length - 4} more` : "");
+    return `Remove ${keys.length} ${keys.length === 1 ? "friend" : "friends"}` + (shown ? ` — ${shown}` : "");
+  }
+  if (item.type === "engagementScan") return `${QUEUE_SCAN_LABELS.engagementScan} (${item.days || 30}-day window)`;
+  return QUEUE_SCAN_LABELS[item.type] || "Job";
+}
+
+function renderQueue() {
+  const bar = $("queueBar");
+  bar.textContent = "";
+  if (!queue.length) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+  const body = document.createElement("div");
+  body.className = "jobbody";
+  const note = document.createElement("span");
+  const count = `${queue.length} ${queue.length === 1 ? "job" : "jobs"} waiting`;
+  note.textContent = job && job.status === "error"
+    ? `${count} — the failed job above has to be dismissed before these start.`
+    : `${count} — each starts when the one before it finishes.`;
+  body.appendChild(note);
+  queue.forEach((item, i) => {
+    const row = document.createElement("div");
+    row.className = "queueitem";
+    const label = document.createElement("span");
+    label.textContent = `${i + 1}. ${queueItemLabel(item)}`;
+    const x = document.createElement("button");
+    x.className = "jobclose";
+    x.textContent = "×";
+    x.title = "Take this out of the queue. Nothing has been sent to Facebook for it.";
+    x.addEventListener("click", () => {
+      x.disabled = true;
+      chrome.runtime.sendMessage({ cmd: "cancelQueued", id: item.id });
+    });
+    row.append(label, x);
+    body.appendChild(row);
+  });
+  bar.appendChild(body);
+}
+
 // Removals the extension made today — mirrors removedToday() in background.js.
 function dailyUsage() {
   const midnight = new Date();
@@ -1762,6 +1823,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.friends) friends = changes.friends.newValue || {};
   if (changes.engagement) engagement = changes.engagement.newValue || {};
   if (changes.job) job = changes.job.newValue || null;
+  if (changes.jobQueue) queue = changes.jobQueue.newValue || [];
   if (changes.settings) {
     settings = Object.assign({}, SETTINGS_DEFAULTS, changes.settings.newValue || {});
     if (settings.pageSize && settings.pageSize !== pageSize) {
@@ -1790,6 +1852,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
     renderInbound();
   }
   if (changes.friends || changes.engagement || changes.job || changes.settings || changes.lastEngagementScan) render();
+  if (changes.job || changes.jobQueue) {
+    updateActionButtons();
+    renderQueue();
+  }
 });
 
 // Tick the undo countdown and the "next removal in ~Ns" countdown.
