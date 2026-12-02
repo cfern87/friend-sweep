@@ -94,10 +94,10 @@ const FriendInbound = (() => {
   // Never throws: failures come back as { ok: false, error }, so a missing
   // server piece shows up as readable status rather than a crash.
   async function call(method, path, body) {
-    const token = await NAFS.accessToken();
-    if (!token) return { ok: false, error: "Not signed in." };
     let res;
     try {
+      const token = await NAFS.accessToken();
+      if (!token) return { ok: false, error: "Not signed in." };
       res = await fetch(NAFS.AUTH_URL + path, {
         method,
         headers: {

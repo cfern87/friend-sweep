@@ -1310,13 +1310,12 @@ async function runScheduledScan(force) {
   const sched = await getSchedule();
   if ((!sched.enabled && !force) || !sched.scans.length) return;
 
-  // Scheduled scans are a Pro feature. A lapsed plan switches the timer off
-  // rather than leaving it to fire into a locked feature.
+  // Scheduled scans are a Pro feature. Without it the run is skipped, but the
+  // switch is the user's and stays as they left it: a signed-out browser or a
+  // wrong plan answer must not turn it off (and sync that to every browser).
+  // The run stays due, so it starts once the plan checks out again.
   const ent = await NAFS.getEntitlement();
-  if (!ent.scheduledScans) {
-    if (sched.enabled && !ent.stale) await applySchedule({ enabled: false, configAt: Date.now() });
-    return;
-  }
+  if (!ent.scheduledScans) return;
 
   // The schedule syncs, so every signed-in browser has the same alarm. Only
   // one should scan per interval: lastRunAt syncs too, and a run another

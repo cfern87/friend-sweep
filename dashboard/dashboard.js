@@ -938,7 +938,8 @@ function renderSchedule() {
   // Every control below the switch only matters once it's on, and the whole
   // panel is Pro-only.
   const allowed = !!(account && account.scheduledScans);
-  $("autoEnabled").disabled = !allowed;
+  // Switching it off is always allowed.
+  $("autoEnabled").disabled = !allowed && !s.enabled;
   $("btnRunSchedule").disabled = !allowed;
   for (const id of ["autoEvery", "autoDays", ...Object.values(SCAN_BOXES)]) {
     $(id).disabled = !s.enabled || !allowed;

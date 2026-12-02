@@ -98,13 +98,15 @@ const NAFS = (() => {
     return json;
   }
 
+  // null means signed out. A refresh that merely failed (offline, server error)
+  // throws instead, so callers don't mistake it for a signed-out account.
   async function accessToken() {
     const s = await getSession();
     if (!s) return null;
     if (s.expiresAt > Date.now() + TOKEN_SKEW_MS) return s.accessToken;
     try {
       const t = await authPost("/token?grant_type=refresh_token", { refresh_token: s.refreshToken });
-      if (!t.access_token || !t.refresh_token) return null;
+      if (!t.access_token || !t.refresh_token) throw new Error("Incomplete token refresh.");
       const next = {
         ...s,
         accessToken: t.access_token,
@@ -116,7 +118,8 @@ const NAFS = (() => {
       return next.accessToken;
     } catch (e) {
       // A rejected refresh token means the session is gone for good.
-      if (e.status === 400 || e.status === 401) await signOutLocal();
+      if (e.status !== 400 && e.status !== 401) throw e;
+      await signOutLocal();
       return null;
     }
   }
