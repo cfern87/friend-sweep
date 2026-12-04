@@ -55,10 +55,30 @@ let lastEngagementScan = null;
 
 // ------------------------------------------------------------- account
 
-async function loadAccount(force) {
-  const resp = await chrome.runtime.sendMessage({ cmd: "getAccount", force: !!force }).catch(() => null);
-  account = (resp && resp.entitlement) || { signedIn: false };
-  renderAccount();
+// Bumped per request, so an older answer can't land on top of a newer one.
+let accountRequest = 0;
+
+function accountNote(text) {
+  $("acctNote").textContent = text;
+  $("acctNote").classList.toggle("hidden", !text);
+}
+
+// Until something is on screen, the saved account is painted first; the
+// worker's answer replaces it (docs/CACHE_FIRST_DISPLAY.md). A refresh that
+// fails keeps what's shown — no answer is not "signed out".
+function loadAccount(force) {
+  const mine = ++accountRequest;
+  return cacheFirst({
+    peek: () => (account ? null : peekAccount()),
+    load: () => fetchAccount(force),
+    paint: (a) => {
+      account = a;
+      renderAccount();
+    },
+    onState: (state) =>
+      accountNote(state === "slow" ? "Updating…" : state === "failed" ? "Couldn't refresh — showing saved info." : ""),
+    isCurrent: () => mine === accountRequest,
+  });
 }
 
 function renderAccount() {
@@ -67,10 +87,19 @@ function renderAccount() {
   $("account").classList.toggle("hidden", !a.signedIn);
   if (!a.signedIn) return;
 
+  $("acctEmail").textContent = a.email || "";
   const plan = $("acctPlan");
+  plan.classList.toggle("hidden", !!a.planUnknown);
+  if (a.planUnknown) {
+    // Signed in, plan not confirmed: show nothing that depends on it.
+    $("acctUsage").textContent = "Checking your plan…";
+    $("acctUpgrade").classList.add("hidden");
+    renderSchedule();
+    renderInbound();
+    return;
+  }
   plan.textContent = a.isPro ? "Pro" : "Free";
   plan.classList.toggle("pro", !!a.isPro);
-  $("acctEmail").textContent = a.email || "";
   const usage = $("acctUsage");
   if (a.isPro) {
     usage.textContent = "Unlimited removals" + (a.stale ? " · offline, using your last plan check" : "");
@@ -143,9 +172,15 @@ window.addEventListener("focus", () => loadAccount(true));
 async function load() {
   // Pull from other browsers now rather than waiting for the next change.
   chrome.runtime.sendMessage({ cmd: "syncNow" }).catch(() => {});
-  const data = await chrome.storage.local.get([
-    "friends", "engagement", "settings", "job", "jobQueue", "schedule", "syncState", "docIds", "fsDrive", "lastEngagementScan",
-  ]);
+  let data;
+  try {
+    data = await chrome.storage.local.get([
+      "friends", "engagement", "settings", "job", "jobQueue", "schedule", "syncState", "docIds", "fsDrive", "lastEngagementScan",
+    ]);
+  } catch (e) {
+    $("stats").textContent = "Couldn't read your saved data. Reload this page.";
+    throw e;
+  }
   drive = data.fsDrive || null;
   loadDrive();
   friends = data.friends || {};
@@ -159,16 +194,20 @@ async function load() {
   lastEngagementScan = data.lastEngagementScan || null;
   renderSync();
   renderDocIdDiag();
-  // Ask the worker rather than trusting storage, so an unsaved schedule still
-  // shows the same defaults the worker would run with.
-  const resp = await chrome.runtime.sendMessage({ cmd: "getSchedule" }).catch(() => null);
-  schedule = (resp && resp.schedule) || data.schedule || null;
+  schedule = data.schedule || null;
   pageSize = settings.pageSize || 50;
   $("pageSize").value = String(pageSize);
   $("fltHideProtected").checked = settings.hideProtected !== false;
+  // Draw the table from storage before asking the worker anything.
   render();
   renderSettings();
   renderSchedule();
+  // The worker fills in defaults for a schedule that was never saved.
+  const resp = await chrome.runtime.sendMessage({ cmd: "getSchedule" }).catch(() => null);
+  if (resp && resp.schedule) {
+    schedule = resp.schedule;
+    renderSchedule();
+  }
 }
 
 function aggregates() {
@@ -216,8 +255,18 @@ function renderSync() {
     // Drive carries the full friend list; browser sync's caps don't apply.
     el.title = "";
     el.classList.toggle("error", !!drive.lastError);
-    if (drive.lastError) el.textContent = "Drive sync paused — " + drive.lastError;
-    else if (!drive.lastSyncAt) el.textContent = "Connecting to Google Drive…";
+    if (drive.lastError) {
+      el.textContent = "Drive sync paused — " + drive.lastError + " ";
+      const fix = document.createElement("button");
+      fix.className = "linkbtn";
+      fix.textContent = "Reconnect";
+      fix.addEventListener("click", () => connectDrive(fix));
+      el.appendChild(fix);
+      const go = document.createElement("a");
+      go.href = "#settings"; // the Google Drive sync panel lives there
+      go.textContent = "Open settings";
+      el.appendChild(go);
+    } else if (!drive.lastSyncAt) el.textContent = "Connecting to Google Drive…";
     else el.textContent = "Synced via Google Drive · " + fmtWhen(drive.lastSyncAt);
     return;
   }
@@ -284,14 +333,18 @@ function renderDrive() {
   $("driveDiag").textContent = diag.join(" · ");
 }
 
-$("btnDriveConnect").addEventListener("click", async () => {
-  const btn = $("btnDriveConnect");
+$("btnDriveConnect").addEventListener("click", () => connectDrive($("btnDriveConnect")));
+
+// Also the "Reconnect" link beside a paused sync at the top of the page.
+async function connectDrive(btn) {
   btn.disabled = true;
   btn.textContent = "Waiting for Google…";
   const resp = await chrome.runtime.sendMessage({ cmd: "driveConnect" }).catch((e) => ({ ok: false, error: String(e) }));
   if (!resp || !resp.ok) alert("Couldn't connect Google Drive: " + ((resp && resp.error) || "no response"));
   await loadDrive();
-});
+  // A failure leaves the top-of-page link in place, ready for another try.
+  renderSync();
+}
 
 $("btnDriveDisconnect").addEventListener("click", async () => {
   if (!confirm("Stop syncing this browser through Google Drive?\n\nYour data stays here and in Drive for your other browsers.")) return;
@@ -402,9 +455,12 @@ function render() {
     `<b>${current}</b> friends · <b>${scannedEvents}</b> engagement events · ` +
     `<b>${protectedCount}</b> protected · <b>${removed}</b> removed` +
     (gone ? ` · <span title="No longer on your Facebook friends list — they unfriended you, left Facebook, or were removed outside Friend Sweep"><b>${gone}</b> no longer friends</span>` : "") +
-    (failedCount ? ` · <a href="#" id="statFailed" class="statfailed"><b>${failedCount}</b> couldn't be removed</a>` : "");
+    (failedCount ? ` · <a href="#" id="statFailed" class="statfailed"><b>${failedCount}</b> couldn't be removed</a>` +
+      ` <button type="button" id="btnCopyFailLogs" class="ghost small copylogs" title="Copy a detailed log of every failed removal, to paste into a bug report">Copy failure logs</button>` : "");
   const statFailed = $("statFailed");
   if (statFailed) statFailed.addEventListener("click", (e) => { e.preventDefault(); showFailedRemovals(); });
+  const copyLogs = $("btnCopyFailLogs");
+  if (copyLogs) copyLogs.addEventListener("click", () => copyFailureLogs(copyLogs));
   // The filter only appears while there's something for it to find.
   $("fltFailedWrap").classList.toggle("hidden", failedCount === 0);
   $("fltFailedCount").textContent = failedCount ? `(${failedCount})` : "";
@@ -678,6 +734,20 @@ function failedRemovalCell(r) {
   return wrap;
 }
 
+// Put every failed removal's error and step log on the clipboard, for a bug report.
+async function copyFailureLogs(btn) {
+  const text = buildRemovalFailureReport(friends, { version: chrome.runtime.getManifest().version });
+  const label = btn.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = "Copied ✓";
+  } catch (e) {
+    console.warn("copy failure logs:", e);
+    btn.textContent = "Copy failed";
+  }
+  setTimeout(() => { btn.textContent = label; }, 2000);
+}
+
 // Jump the list to just the people a removal couldn't get to.
 function showFailedRemovals() {
   if (location.hash !== "#friends") location.hash = "#friends";
@@ -808,6 +878,10 @@ function renderJob() {
     actions.appendChild(show);
   }
 
+  // A failed job can be run again from where it reports the failure.
+  const retry = job.status === "error" ? retryButton(job) : null;
+  if (retry) actions.appendChild(retry);
+
   if (running) {
     // Cancel lives with the job it cancels.
     const cancel = document.createElement("button");
@@ -837,6 +911,32 @@ function renderJob() {
     // waiting on, so leave it up until the chain moves on by itself.
     if (job.status === "finished" && !chained && !warnings.length && !failedRemovals) scheduleJobDismiss();
   }
+}
+
+// The remedy on an error banner: run the same job again. For a removal that
+// means only the friends it never got to (see retryItem in background.js).
+function retryButton(failedJob) {
+  let label = "Retry scan";
+  let left = 0;
+  if (failedJob.type === "removal") {
+    const settled = new Set([...(failedJob.done || []), ...(failedJob.failed || []).map((f) => f.key)]);
+    left = new Set([failedJob.current, ...(failedJob.queue || [])].filter((k) => k && !settled.has(k))).size;
+    if (!left) return null;
+    label = `Retry the remaining ${left}`;
+  }
+  const btn = document.createElement("button");
+  btn.className = "small primary jobretry";
+  btn.textContent = label;
+  btn.title = failedJob.type === "removal"
+    ? "Removes the friends this run didn't get to. The usual undo window applies."
+    : "Runs this scan again, along with any scans that were to follow it.";
+  btn.addEventListener("click", async () => {
+    if (left && !confirm(`Remove the remaining ${left} ${left === 1 ? "friend" : "friends"}?`)) return;
+    btn.disabled = true;
+    const resp = await runCmd({ cmd: "retryJob" });
+    if (!resp || !resp.ok) btn.disabled = false;
+  });
+  return btn;
 }
 
 function dismissJob() {
@@ -1031,7 +1131,9 @@ function confirmAndRemove(selection, skipped = 0) {
   const preview = names.slice(0, 8).join(", ") + (names.length > 8 ? "…" : "");
   const cap = settings.maxRemovalsPerRun;
   const capNote = selection.length > cap ? ` (capped at ${cap} this run)` : "";
-  const a = account || {};
+  // With the plan not yet known, treat it as unlimited here: the worker checks
+  // the allowance before anything is removed.
+  const a = !account || account.planUnknown ? { isPro: true } : account;
   if (!a.isPro && (a.removalsRemaining ?? 0) === 0) {
     upgradePrompt(`You've used all ${a.removalsLimit ?? 40} free removals this month.`);
     return false;
@@ -1081,7 +1183,11 @@ $("btnUnprotect").addEventListener("click", async () => {
 });
 
 $("btnExport").addEventListener("click", () => {
-  if (!account || !account.csvExport) {
+  if (!account || account.planUnknown) {
+    alert("Still checking your plan — try again in a moment.");
+    return;
+  }
+  if (!account.csvExport) {
     upgradePrompt("CSV export is a Pro feature.");
     return;
   }
@@ -1864,7 +1970,9 @@ setInterval(() => {
   if (job && (job.status === "queued" || (job.type === "removal" && job.status === "running"))) renderJob();
 }, 1000);
 
-loadAccount().then(load);
+// Side by side: the friend table must not wait for the plan check.
+loadAccount();
+load();
 loadLog();
 loadInbound();
 loadNotify();

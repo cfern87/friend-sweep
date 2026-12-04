@@ -50,11 +50,15 @@
     button.ghost { background: transparent; color: #127a5a; border: 1px solid #b9d9cc; }
     .links { display: flex; justify-content: space-between; font-size: 12px; }
     .links a { color: #127a5a; text-decoration: none; font-weight: 600; }
+    .note { color: #65676b; font-size: 11px; margin-bottom: 8px; }
     .hidden { display: none; }
   </style>
 </head>
 <body>
   <h1>Not Another Friend Sweeper <span id="version" class="version" title="Extension version"></span></h1>
+
+  <!-- Visible before any script has answered, so the popup is never empty. -->
+  <div id="booting" class="stat" role="status">Loading…</div>
 
   <div id="signedOut" class="hidden">
     <div class="stat">Sign in with a free account to start scanning your friends list.</div>
@@ -68,11 +72,15 @@
     <button id="upgrade" class="ghost hidden">Upgrade to Pro</button>
   </div>
 
+  <div id="note" class="note hidden" role="status"></div>
+
   <div class="links">
     <a href="#" id="account" class="hidden">My account ↗</a>
     <a href="#" id="help">Get help</a>
     <a href="#" id="signOut" class="hidden">Sign out</a>
   </div>
+  <script src="../shared/cache-first.js"></script>
+  <script src="../shared/account-cache.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

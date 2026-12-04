@@ -576,7 +576,7 @@ const FriendSync = (() => {
 
   async function wipeLocal(wipedAt) {
     await chrome.storage.local.set({ syncState: { wipedAt } });
-    await chrome.storage.local.remove(["friends", "engagement", "settings", "schedule", "selfUrl", "docIds"]);
+    await chrome.storage.local.remove(["friends", "engagement", "settings", "schedule", "selfUrl", "docIds", "popupSnapshot"]);
   }
 
   async function reconcileOnce() {

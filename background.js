@@ -546,7 +546,52 @@ function pumpQueue(forId) {
 
 function startQueuedItem(item) {
   if (item.kind === "removal") return prepareRemoval(item.friendKeys || []);
-  return startScanByType(item.type, { days: item.days }).then(() => ({ ok: true }));
+  const { days, chain, chainDays, tabId } = item;
+  return startScanByType(item.type, { days, chain, chainDays, tabId }).then(() => ({ ok: true }));
+}
+
+// What it takes to run a failed job again, or null if nothing is left to do.
+// A scan keeps its window and the scans that were to follow it; a removal
+// takes only the friends it never got an answer about (the ones that failed
+// individually are flagged in the list instead).
+function retryItem(job) {
+  if (job.type === "removal") {
+    const settled = new Set([...(job.done || []), ...(job.failed || []).map((f) => f.key)]);
+    const friendKeys = [...new Set([job.current, ...(job.queue || [])])]
+      .filter((k) => k && !settled.has(k));
+    return friendKeys.length ? { kind: "removal", friendKeys } : null;
+  }
+  const type = job.type === "friendDatesScan" ? "friendScan" : job.type;
+  if (!SCAN_TYPES.includes(type)) return null;
+  return {
+    kind: "scan",
+    type,
+    days: job.days || job.chainDays,
+    chain: job.chain,
+    chainDays: job.chainDays,
+    tabId: job.tabId,
+  };
+}
+
+// "Retry" on a failed job's banner. The failed record is cleared and the retry
+// goes to the head of the queue, ahead of whatever the error was holding up.
+async function retryFailedJob() {
+  const id = newId();
+  const refusal = await withQueueLock(async () => {
+    const job = await getJob();
+    if (!job || job.status !== "error") return "There's no failed job to retry.";
+    const item = retryItem(job);
+    if (!item) return "There's nothing left to retry.";
+    // A waiting copy of the same scan would only repeat the retry.
+    const queue = (await getQueue())
+      .filter((q) => !(item.kind === "scan" && q.kind === "scan" && q.type === item.type));
+    await setStore({ [QUEUE_KEY]: [{ ...item, id, queuedAt: Date.now() }, ...queue] });
+    await clearJob();
+    return null;
+  });
+  if (refusal) return { ok: false, error: refusal };
+  const answer = await pumpQueue(id);
+  return answer || { ok: true, queued: true };
 }
 
 // A queued item that couldn't start (say, the daily limit was reached by the
@@ -755,16 +800,37 @@ async function startQueuedRemovalOnce() {
 
 // Remember how each removal went on the friend record itself, so the list can
 // show who is still a friend after a failed attempt. Call inside the store lock.
-function recordRemovalOutcome(friends, key, ok, error) {
+// `log` is the content script's per-step trace for a failure; it is kept (capped)
+// so the dashboard's "Copy failure logs" button can hand it back for debugging.
+const REMOVE_LOG_MAX_LINES = 80;
+const REMOVE_LOG_MAX_CHARS = 700;
+function cleanRemoveLog(log) {
+  if (!Array.isArray(log)) return null;
+  const lines = log.map((l) => String(l).slice(0, REMOVE_LOG_MAX_CHARS));
+  if (lines.length > REMOVE_LOG_MAX_LINES) {
+    const head = lines.slice(0, 10);
+    const tail = lines.slice(-(REMOVE_LOG_MAX_LINES - 11));
+    return [...head, `… ${lines.length - head.length - tail.length} line(s) cut …`, ...tail];
+  }
+  return lines;
+}
+
+function recordRemovalOutcome(friends, key, ok, error, log) {
   const f = friends[key];
   if (!f) return false;
   if (ok) {
     f.removedAt = Date.now();
     delete f.removeFailedAt;
     delete f.removeError;
+    delete f.removeLog;
+    delete f.removeAttempts;
   } else {
     f.removeFailedAt = Date.now();
     f.removeError = String(error || "unknown").slice(0, 200);
+    f.removeAttempts = (f.removeAttempts || 0) + 1;
+    const lines = cleanRemoveLog(log);
+    if (lines) f.removeLog = [`extension v${chrome.runtime.getManifest().version} · ${navigator.userAgent}`, ...lines];
+    else f.removeLog = [`extension v${chrome.runtime.getManifest().version} · no step log was sent (error: ${f.removeError})`];
   }
   return true;
 }
@@ -808,7 +874,7 @@ async function handleRemovalResult(msg) {
         friends[msg.friendKey].profileId = String(msg.profileId);
         friendsChanged = true;
       }
-      if (recordRemovalOutcome(friends, msg.friendKey, msg.ok, msg.error)) friendsChanged = true;
+      if (recordRemovalOutcome(friends, msg.friendKey, msg.ok, msg.error, msg.log)) friendsChanged = true;
       if (friendsChanged) await setStore({ friends });
     });
     if (msg.ok) {
@@ -830,7 +896,7 @@ async function handleRemovalResult(msg) {
   const { settings = {} } = await getStore("settings");
   await withStoreLock(async () => {
     const { friends = {} } = await getStore("friends");
-    if (recordRemovalOutcome(friends, msg.friendKey, msg.ok, msg.error)) await setStore({ friends });
+    if (recordRemovalOutcome(friends, msg.friendKey, msg.ok, msg.error, msg.log)) await setStore({ friends });
   });
   if (msg.ok) {
     job.done.push(msg.friendKey);
@@ -1354,6 +1420,7 @@ const GATED_CMDS = {
   startFriendScan: null,
   startEngagementScan: "maxScanDays",
   startRemoval: null,
+  retryJob: null,
   markRemoved: null,
   setSchedule: "scheduledScans",
   runScheduleNow: "scheduledScans",
@@ -1450,6 +1517,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       }
+      case "retryJob":
+        sendResponse(await retryFailedJob());
+        break;
       case "runQueuedNow":
         await runQueuedRemovalNow();
         sendResponse({ ok: true });
@@ -1488,6 +1558,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             f.removedManually = true;
             delete f.removeFailedAt;
             delete f.removeError;
+            delete f.removeLog;
+            delete f.removeAttempts;
             names.push(f.name || k);
           }
           await setStore({ friends });
@@ -1510,6 +1582,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             if (!friends[k]) continue;
             delete friends[k].removeFailedAt;
             delete friends[k].removeError;
+            delete friends[k].removeLog;
+            delete friends[k].removeAttempts;
           }
           await setStore({ friends });
         });

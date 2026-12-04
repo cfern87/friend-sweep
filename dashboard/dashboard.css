@@ -88,6 +88,7 @@ h2 { margin: 0; font-size: 15px; }
 .stats b { color: var(--text); }
 .syncstatus { margin-left: auto; color: var(--muted); font-size: 12px; }
 .syncstatus.error { color: var(--danger); }
+.syncstatus a { margin-left: 10px; color: var(--accent); font-weight: 600; }
 
 /* ------------------------------------------------------------ controls */
 button {
@@ -225,6 +226,7 @@ a.failaction:hover { text-decoration: underline; }
 button.failaction { padding: 2px 8px; }
 .stats a.statfailed, .stats a.statfailed b { color: var(--danger); text-decoration: none; }
 .stats a.statfailed:hover { text-decoration: underline; }
+.stats button.copylogs { margin-left: 6px; padding: 1px 8px; font-size: 12px; vertical-align: baseline; }
 
 td.protectcell { text-align: center; }
 button.protect { background: transparent; border: 0; padding: 2px 6px; font-size: 18px; line-height: 1; color: var(--control); }

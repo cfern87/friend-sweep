@@ -33,6 +33,7 @@ const SHIP = [
   'content',
   'dashboard',
   'popup',
+  'shared',
   'icons',
 ];
 
@@ -68,7 +69,7 @@ export function build({ bump = true } = {}) {
   // importScripts, which the manifest can't see — so check them explicitly
   // alongside the manifest's references.
   const manifest = JSON.parse(readFileSync(join(outDir, 'manifest.json'), 'utf8'));
-  const needed = [...referencedPaths(manifest), 'drive.js', 'sync.js', 'license.js'];
+  const needed = [...referencedPaths(manifest), 'drive.js', 'sync.js', 'license.js', 'shared/cache-first.js', 'shared/account-cache.js', 'shared/removal-report.js'];
   const missing = needed.filter((p) => !existsSync(join(outDir, p)));
   if (missing.length) fail(`Manifest references files that are not in the build:\n    ${missing.join('\n    ')}`);
 

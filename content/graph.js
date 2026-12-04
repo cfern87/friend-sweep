@@ -451,8 +451,13 @@
   // Send with one specific doc_id, with retry + exponential backoff for
   // transient failures. A CRITICAL error in any part throws; rate-limit errors
   // cool down and retry; a stale doc_id throws StaleDocIdError immediately.
-  async function sendWithDocId(type, variables, docId, source, { retries = 3 } = {}) {
+  async function sendWithDocId(type, variables, docId, source, opts = {}) {
     const op = OPS[type];
+    const retries = opts.retries == null ? 3 : opts.retries;
+    // Optional diagnostics sink: one line per attempt, kept for the failure log
+    // the dashboard can copy. Never carries request bodies or tokens.
+    const trace = Array.isArray(opts.trace) ? opts.trace : null;
+    const note = (line) => trace && trace.push(new Date().toISOString().slice(11, 23) + " " + line);
     let attempt = 0;
     for (;;) {
       try {
@@ -460,9 +465,14 @@
         log("→", type, "(" + op.friendlyName + " doc_id=" + docId + ", " + source + ") attempt", attempt + 1);
         const { status, text } = await rawSend(body);
         const objects = extractGluedJson(text);
+        note(type + " doc_id=" + docId + " (" + source + ") attempt " + (attempt + 1) +
+          " → HTTP " + status + ", " + (text || "").length + " bytes, " + objects.length + " object(s)");
 
         const staleReason = staleDocIdReason(objects);
-        if (staleReason) throw new StaleDocIdError(type, docId, staleReason.slice(0, 160));
+        if (staleReason) {
+          note("  stale doc_id: " + staleReason.slice(0, 200));
+          throw new StaleDocIdError(type, docId, staleReason.slice(0, 160));
+        }
 
         // Surface any errors Facebook returned, whichever severity. The raw
         // shape is logged too, so a doc_id rejection worded differently from
@@ -471,13 +481,18 @@
         if (errs.length) {
           warn(type, "response carried", errs.length, "error(s):", errs.map((e) => e.message || e.summary || e.code).join(" | "));
           log(type, "raw error(s):", JSON.stringify(errs).slice(0, 600));
+          note("  error(s): " + JSON.stringify(errs).slice(0, 600));
         }
+        if (!objects.length) note("  unparseable body: " + JSON.stringify((text || "").slice(0, 300)));
 
         const crit = objects.map(criticalError).find(Boolean);
         if (crit) {
           const rateLimited = /rate|limit|too many|temporarily/i.test(
             (crit.message || "") + (crit.description || "")
           );
+          note("  critical error" + (rateLimited ? " (rate-limited)" : "") + ": " +
+            (crit.message || crit.summary || "") + (crit.description ? " — " + crit.description : "") +
+            (crit.code ? " [code " + crit.code + "]" : ""));
           if (rateLimited && attempt < retries) {
             attempt++;
             log(type, "rate-limited; cooling down");
@@ -492,6 +507,7 @@
         return objects;
       } catch (e) {
         if (e instanceof StaleDocIdError) throw e; // retrying the same id can't help
+        note("  attempt " + (attempt + 1) + " threw: " + ((e && e.message) || e));
         attempt++;
         if (attempt > retries) {
           warn(type, "failed after", retries, "retries:", (e && e.message) || e);
@@ -730,8 +746,13 @@
     return byName;
   }
 
-  // Remove a single friend by numeric id. Returns { ok, error }.
-  async function unfriend(unfriendedUserId) {
+  // Remove a single friend by numeric id. Returns { ok, error }. `trace`, when
+  // given, collects one diagnostics line per step for the failure log.
+  async function unfriend(unfriendedUserId, trace) {
+    const note = (line) => Array.isArray(trace) && trace.push(new Date().toISOString().slice(11, 23) + " " + line);
+    note("unfriend via API: target=" + unfriendedUserId + " actor=" + (state.actorId || "none") +
+      " boilerplate=" + (state.boilerplate ? "yes" : "no") +
+      " doc_id candidates=" + docIdCandidates("user_unfriend").map((c) => c.docId + "/" + c.source).join(",") );
     if (!state.boilerplate) {
       warn("unfriend aborted: no boilerplate captured (browse Facebook first)");
       return { ok: false, error: "no boilerplate captured" };
@@ -754,7 +775,7 @@
           client_mutation_id: "1",
         },
         scale: 2,
-      });
+      }, { trace });
       // sendForged already threw on any CRITICAL error, so a response carrying a
       // data payload means the mutation ran. We require the payload so an
       // empty/blocked response isn't mistaken for a removal.
@@ -769,9 +790,12 @@
         ? errs[0].message || errs[0].summary || errs[0].code || JSON.stringify(errs[0])
         : "no data in response (possible stale doc_id or blocked action)";
       warn("unfriend", unfriendedUserId, "→ failed:", reason, "| first object:", JSON.stringify(objects[0] || null).slice(0, 400));
+      note("no data payload: " + reason);
+      note("first object: " + JSON.stringify(objects[0] || null).slice(0, 600));
       return { ok: false, error: reason };
     } catch (e) {
       warn("unfriend", unfriendedUserId, "→ threw:", (e && e.message) || e);
+      note("threw " + ((e && e.name) || "Error") + ": " + ((e && e.message) || e));
       // stale: every doc_id was rejected — the caller switches to the DOM flow
       // rather than failing each remaining friend the same way.
       return { ok: false, error: (e && e.message) || String(e), stale: e instanceof StaleDocIdError };

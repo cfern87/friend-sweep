@@ -46,6 +46,10 @@ const NAFS = (() => {
   const ENT_TTL_MS = 60 * 60 * 1000; // re-check hourly
   const PRO_GRACE_MS = 7 * 24 * 3600 * 1000; // keep Pro through a week offline
   const TOKEN_SKEW_MS = 60 * 1000;
+  // A stalled connection never fails on its own. Past these, the cached plan
+  // answers instead.
+  const AUTH_TIMEOUT_MS = 10 * 1000;
+  const PLAN_TIMEOUT_MS = 6 * 1000;
 
   const ALARM = "nafs-entitlement";
   const ALARM_PERIOD_MIN = 60;
@@ -88,6 +92,7 @@ const NAFS = (() => {
       method: "POST",
       headers,
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -202,11 +207,13 @@ const NAFS = (() => {
     };
   }
 
-  async function api(path, init) {
+  async function api(path, init, timeoutMs) {
     const token = await accessToken();
     if (!token) return { signedOut: true };
     const res = await fetch((await apiBase()) + path, {
       ...init,
+      // Started here, so a slow token refresh does not use up the request's time.
+      signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
       headers: { ...(init && init.headers), Authorization: "Bearer " + token, "Content-Type": "application/json" },
     });
     if (res.status === 401) {
@@ -236,7 +243,7 @@ const NAFS = (() => {
     } catch (e) {
       /* stays pending */
     }
-    const r = await api("/api/public/entitlement", { method: "GET" });
+    const r = await api("/api/public/entitlement", { method: "GET" }, PLAN_TIMEOUT_MS);
     if (r.signedOut) return { ...SIGNED_OUT };
     const s = await getSession();
     const ent = fromServer(r.json, s && s.email);

@@ -12,7 +12,7 @@
 root="$(git rev-parse --show-toplevel)"
 cd "$root" || exit 0
 
-ship='^(manifest\.json|background\.js|drive\.js|sync\.js|license\.js|inbound\.js|content/|dashboard/|popup/|icons/)'
+ship='^(manifest\.json|background\.js|drive\.js|sync\.js|license\.js|inbound\.js|content/|dashboard/|popup/|shared/|icons/)'
 if ! git diff --name-only ORIG_HEAD HEAD 2>/dev/null | grep -qE "$ship"; then
   exit 0
 fi

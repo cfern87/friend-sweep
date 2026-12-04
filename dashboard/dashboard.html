@@ -44,6 +44,7 @@
           <a href="#" id="acctEmail" class="acctemail" title="Open your account on the website"></a>
         </div>
         <div id="acctUsage" class="usage"></div>
+        <div id="acctNote" class="usage hidden" role="status"></div>
         <a href="#" id="acctUpgrade" class="upgrade hidden">Upgrade to Pro</a>
         <div class="acctlinks">
           <a href="#" id="acctAccount">My account ↗</a>
@@ -57,7 +58,7 @@
     <main>
       <header class="pagehead">
         <h1 id="pageTitle">Friends</h1>
-        <div class="stats" id="stats"></div>
+        <div class="stats" id="stats">Loading…</div>
         <div class="syncstatus" id="syncStatus"></div>
       </header>
 
@@ -443,6 +444,9 @@
     </div>
   </div>
 
+  <script src="../shared/cache-first.js"></script>
+  <script src="../shared/account-cache.js"></script>
+  <script src="../shared/removal-report.js"></script>
   <script src="dashboard.js"></script>
 </body>
 </html>

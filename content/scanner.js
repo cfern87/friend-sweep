@@ -284,6 +284,18 @@
     return (el.textContent || "").replace(/\s+/g, " ").trim();
   }
 
+  // Short labels of the buttons under `root`, for the removal failure log: shows
+  // what Facebook rendered when an expected button wasn't there.
+  function buttonLabels(root, sel = '[role="button"]') {
+    const out = [];
+    for (const el of root.querySelectorAll(sel)) {
+      const s = (el.getAttribute("aria-label") || visibleText(el)).trim();
+      if (s && s.length < 40 && !out.includes(s)) out.push(s);
+      if (out.length >= 25) break;
+    }
+    return out.map((s) => JSON.stringify(s)).join(", ") || "(none)";
+  }
+
   // Find clickable elements by role + exact/regex text or aria-label.
   function findByText(root, roles, matcher) {
     const sel = roles.map((r) => `[role="${r}"]`).join(",");
@@ -1047,21 +1059,36 @@
     return m ? m[1] : null;
   }
 
+  // Per-friend diagnostics for the dashboard's "Copy failure logs" button: a
+  // timestamped line per step, shipped with a failed removalResult. Holds ids,
+  // URLs and Facebook's own error text — never cookies, tokens or request bodies.
+  function removalTrace(friend, mode) {
+    const lines = [];
+    const note = (line) => lines.push(new Date().toISOString().slice(11, 23) + " " + line);
+    note("mode=" + mode + " page=" + location.href);
+    note("friend name=" + JSON.stringify(friend.name || "") + " key=" + friend.key +
+      " profileId=" + (friend.profileId || "none") + " url=" + (friend.url || "none"));
+    return { lines, note };
+  }
+
   async function runUnfriend(friend, job, daily) {
     removalOverlay = true;
+    const trace = removalTrace(friend, "per-profile");
     startSingleProgress(friend.name, job, daily);
     showHud(`removing ${friend.name}…`);
     const markRemoved = () => progress && setItemState(progress.current, "removed");
     const fail = async (error) => {
+      trace.note("FAILED: " + error);
       if (progress) setItemState(progress.current, "failed", error);
       showHud(`could not remove ${friend.name}: ${error}`);
-      await send({ cmd: "removalResult", friendKey: friend.key, ok: false, error });
+      await send({ cmd: "removalResult", friendKey: friend.key, ok: false, error, log: trace.lines });
       await sleep(2500);
       hideHud();
     };
 
     const main = await waitFor(() => document.querySelector('[role="main"]'), 15000);
     if (!main) return fail("profile did not load");
+    trace.note("profile loaded: title=" + JSON.stringify(document.title) + " url=" + location.href);
     await sleep(jitter(1500, 3000));
 
     // Already not a friend? (deactivated, previously removed, etc.)
@@ -1080,8 +1107,10 @@
     // friend (no boilerplate captured yet, or no numeric id available).
     const G = window.FriendSweepGraph;
     const targetId = friendNumericId(friend);
-    if (G && targetId && (await G.waitForReady(10000))) {
-      const res = await G.unfriend(targetId);
+    const apiReady = !!(G && targetId && (await G.waitForReady(10000)));
+    trace.note("API fast path: graph=" + !!G + " targetId=" + (targetId || "none") + " ready=" + apiReady);
+    if (apiReady) {
+      const res = await G.unfriend(targetId, trace.lines);
       if (res.ok) {
         markRemoved();
         showHud(`removed ${friend.name}`);
@@ -1091,17 +1120,27 @@
         return;
       }
       // Non-fatal: log nothing to the user and try the DOM flow instead.
+      trace.note("API path failed (" + res.error + ") — trying the page buttons");
     }
 
     const friendsBtn = findByText(main, ["button"], /^friends$/i);
-    if (!friendsBtn) return fail("Friends button not found (page layout changed?)");
+    if (!friendsBtn) {
+      trace.note("buttons in profile header: " + buttonLabels(main));
+      return fail("Friends button not found (page layout changed?)");
+    }
+    trace.note("clicking Friends button");
     realClick(friendsBtn);
 
     const unfriendItem = await waitFor(
       () => findByText(document, ["menuitem", "menuitemcheckbox", "button"], /^unfriend$/i),
       8000
     );
-    if (!unfriendItem) return fail("Unfriend menu item not found");
+    if (!unfriendItem) {
+      trace.note("open dialogs/menus: " + openDialogs().map((d) => "[" + buttonLabels(d) + "]").join(" ") +
+        " menuitems: " + buttonLabels(document, '[role="menuitem"],[role="menuitemcheckbox"]'));
+      return fail("Unfriend menu item not found");
+    }
+    trace.note("clicking Unfriend menu item");
     await sleep(jitter(400, 900));
     realClick(unfriendItem);
 
@@ -1132,7 +1171,11 @@
       }
       return null;
     }, 8000);
-    if (!confirmBtn) return fail("confirmation dialog not found");
+    if (!confirmBtn) {
+      trace.note("open dialogs: " + openDialogs().map((d) => "[" + buttonLabels(d) + "]").join(" "));
+      return fail("confirmation dialog not found");
+    }
+    trace.note("clicking confirm: " + JSON.stringify((confirmBtn.getAttribute("aria-label") || visibleText(confirmBtn)).trim()));
     await sleep(jitter(400, 900));
     realClick(confirmBtn);
 
@@ -1141,7 +1184,10 @@
       () => findByText(document, ["button"], /^add friend$/i),
       10000
     );
-    if (!verified) return fail("could not verify removal");
+    if (!verified) {
+      trace.note("after confirm, buttons in profile header: " + buttonLabels(main));
+      return fail("could not verify removal");
+    }
 
     markRemoved();
     showHud(`removed ${friend.name}`);
@@ -1205,6 +1251,8 @@
       if (progress) progress.current = i;
       setItemState(i, "working");
 
+      const trace = removalTrace(friend, "batch API (" + (i + 1) + "/" + total + ")");
+      trace.note("actor=" + actorId + " friendsToken=" + (haveToken ? "yes" : "no"));
       let targetId = friendNumericId(friend);
       let resolvedId = null;
       if (!targetId) {
@@ -1213,20 +1261,25 @@
           showHud(`looking up ${friend.name || "friend"} id…`);
           log("resolving numeric id for", friend.name || friend.key, "via friends search");
           resolvedId = await G.searchFriendId({ name: friend.name, vanity: vanityOf(friend) });
+          trace.note("id lookup via friends search (vanity=" + (vanityOf(friend) || "none") + ") → " + (resolvedId || "no match"));
         }
         // 2. Last resort: scrape the profile page (fragile, ~1 MB).
         if (!resolvedId && friend.url) {
           log("resolving numeric id for", friend.name || friend.key, "from profile page", friend.url);
           resolvedId = await G.resolveProfileId(friend.url, friend.name);
+          trace.note("id lookup via profile page → " + (resolvedId || "not found"));
         }
         if (resolvedId) targetId = resolvedId;
+      } else {
+        trace.note("numeric id known: " + targetId);
       }
       if (!targetId) {
         warn("skipping", friend.name || friend.key, "— could not obtain a numeric profile id (key:", friend.key + ", profileId:", friend.profileId + ", url:", friend.url + ")");
       }
       const res = targetId
-        ? await G.unfriend(targetId)
+        ? await G.unfriend(targetId, trace.lines)
         : { ok: false, error: "could not resolve a numeric profile id" };
+      trace.note(res.ok ? "OK" : "FAILED: " + res.error + (res.stale ? " (stale doc_id)" : ""));
 
       if (res.stale) {
         // Facebook retired the unfriend request's doc_id (and every fallback).
@@ -1255,6 +1308,7 @@
         friendKey: friend.key,
         ok: res.ok,
         error: res.error,
+        log: res.ok ? undefined : trace.lines,
         // Persist a freshly-resolved id even on failure, so a retry skips lookup.
         profileId: resolvedId || undefined,
       });

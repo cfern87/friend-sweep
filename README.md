@@ -58,6 +58,12 @@ New permission: `identity` (no install warning). Drive's API answers with CORS, 
 
 There is no bundler and no dependencies — the source files are what the browser runs. Node 18+ is needed only for the build and package scripts.
 
+### Test
+
+```bash
+npm test
+```
+
 ### Build
 
 ```bash
@@ -155,6 +161,9 @@ content/scanner.js     Runs on facebook.com: GraphQL path + page-reading/unfrien
 content/scanner.css    On-page progress overlay
 dashboard/             Main UI: table, filters, scores, removal, CSV export, settings
 popup/                 Toolbar popup with quick stats
+shared/                Used by popup and dashboard: draw the saved copy first, then
+                       refresh (docs/CACHE_FIRST_DISPLAY.md)
+test/                  `npm test` (node:test, no dependencies)
 icons/                 Rendered icons (from design/ via `npm run icons`)
 design/                Icon SVG sources
 scripts/               build (version bump + build/), package (store zip), icons, zip writer
