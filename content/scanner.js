@@ -28,6 +28,25 @@
   let removalOverlay = false;
   let overlay = null;
 
+  // While a removal is running, closing or reloading this tab asks the
+  // browser's "Leave site?" question first. The guard is dropped before every
+  // message that lets the background worker move or close the tab itself
+  // (next profile, fallback, finish, stop), so the extension never trips it.
+  // Browsers only show the question once the page has had a click or key
+  // press, and they use their own wording, not ours.
+  let closeGuard = false;
+  function onBeforeUnload(e) {
+    e.preventDefault();
+    e.returnValue = "";
+    return "";
+  }
+  function setCloseGuard(on) {
+    if (on === closeGuard) return;
+    closeGuard = on;
+    if (on) window.addEventListener("beforeunload", onBeforeUnload);
+    else window.removeEventListener("beforeunload", onBeforeUnload);
+  }
+
   function showHud(text) {
     if (removalOverlay) return showOverlay(text);
     if (!hud) {
@@ -83,6 +102,7 @@
   }
 
   function hideHud() {
+    setCloseGuard(false);
     if (hud) hud.remove();
     hud = null;
     stopProgressTimer();
@@ -110,6 +130,7 @@
 
   function startProgress(names, daily, paceSec) {
     stopProgressTimer();
+    setCloseGuard(true);
     ensureOverlay();
     const list = overlay.querySelector(".friendsweep-progress-list");
     const items = names.map((name) => {
@@ -242,6 +263,7 @@
       stop.textContent = "Stopping…";
     }
     // The background worker tells this tab to abort, which clears the overlay.
+    setCloseGuard(false);
     await send({ cmd: "cancelJob" });
   }
 
@@ -1077,11 +1099,16 @@
     startSingleProgress(friend.name, job, daily);
     showHud(`removing ${friend.name}…`);
     const markRemoved = () => progress && setItemState(progress.current, "removed");
+    // Each result moves this tab on to the next profile, so let it go first.
+    const report = (msg) => {
+      setCloseGuard(false);
+      return send(msg);
+    };
     const fail = async (error) => {
       trace.note("FAILED: " + error);
       if (progress) setItemState(progress.current, "failed", error);
       showHud(`could not remove ${friend.name}: ${error}`);
-      await send({ cmd: "removalResult", friendKey: friend.key, ok: false, error, log: trace.lines });
+      await report({ cmd: "removalResult", friendKey: friend.key, ok: false, error, log: trace.lines });
       await sleep(2500);
       hideHud();
     };
@@ -1094,7 +1121,7 @@
     // Already not a friend? (deactivated, previously removed, etc.)
     if (findByText(main, ["button"], /^add friend$/i)) {
       markRemoved();
-      return send({
+      return report({
         cmd: "removalResult",
         friendKey: friend.key,
         ok: true,
@@ -1114,7 +1141,7 @@
       if (res.ok) {
         markRemoved();
         showHud(`removed ${friend.name}`);
-        await send({ cmd: "removalResult", friendKey: friend.key, ok: true });
+        await report({ cmd: "removalResult", friendKey: friend.key, ok: true });
         await sleep(1500);
         hideHud();
         return;
@@ -1191,7 +1218,7 @@
 
     markRemoved();
     showHud(`removed ${friend.name}`);
-    await send({ cmd: "removalResult", friendKey: friend.key, ok: true });
+    await report({ cmd: "removalResult", friendKey: friend.key, ok: true });
     await sleep(2000);
     hideHud();
   }
@@ -1216,6 +1243,7 @@
     const actorId = G ? G.getActorId() : null;
     if (!G || !ready || !actorId) {
       warn("API path unavailable — graph loaded:", !!G, "boilerplate ready:", ready, "actorId:", actorId, "→ falling back to per-profile DOM removal");
+      setCloseGuard(false);
       await send({ cmd: "removalFallback" });
       showHud("API unavailable — switching to the standard removal method…");
       await sleep(2500);
@@ -1287,6 +1315,7 @@
         // and the rest to the per-profile page flow instead. The job already
         // carries a note naming the operation (sent by the graph client).
         warn("unfriend doc_id is stale — switching to per-profile removal for the remaining", friends.length - i, "friend(s)");
+        setCloseGuard(false);
         await send({ cmd: "removalFallback", warning: res.error });
         showHud("Facebook changed its unfriend request — switching to the standard removal method…");
         await sleep(2500);
@@ -1332,6 +1361,7 @@
       progress.current = -1;
       progress.nextAt = 0;
     }
+    setCloseGuard(false);
     await send({ cmd: "removalBatchComplete" });
     showHud(
       `done — removed ${done} friend${done === 1 ? "" : "s"}${failed ? `, ${failed} failed` : ""}. You can close this tab.`
