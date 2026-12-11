@@ -641,6 +641,7 @@ function updateSelAllState() {
     : "";
   box.checked = pageAllSelected;
   box.indeterminate = chosen > 0 && !pageAllSelected;
+  $("selInvert").classList.toggle("hidden", selectable.length === 0);
 
   // Rows selected on other pages are invisible from here, so the link doubles
   // as the way to reach them: widen the selection to everything the filter
@@ -1232,6 +1233,17 @@ $("selAll").addEventListener("change", () => {
     // Ordinary case: scope to the visible page, so a selection built up across
     // pages isn't wiped by one toggle.
     for (const r of lastPageRows) selected.delete(r.key);
+  }
+  render();
+});
+
+// Flip every selectable row on the visible page; selections on other pages are
+// left alone, matching how "Select all on page" is scoped.
+$("selInvert").addEventListener("click", (e) => {
+  e.preventDefault();
+  for (const r of pageSelectable()) {
+    if (selected.has(r.key)) selected.delete(r.key);
+    else selected.add(r.key);
   }
   render();
 });

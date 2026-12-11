@@ -175,3 +175,16 @@ test('no copy-logs button without failures', async () => {
   await settle();
   assert.doesNotMatch(p.el('stats').innerHTML, /btnCopyFailLogs/);
 });
+
+test('invert selection flips the ticked rows on the page', async () => {
+  const p = open({ nafsAccount: session, nafsEntitlement: free, friends });
+  await settle();
+  assert.equal(p.shown('selInvert'), true);
+  p.el('selAll').listeners.change();
+  assert.equal(p.el('selAll').checked, true);
+  p.el('selInvert').listeners.click({ preventDefault() {} });
+  assert.equal(p.el('selAll').checked, false);
+  assert.equal(p.el('selAll').indeterminate, false);
+  p.el('selInvert').listeners.click({ preventDefault() {} });
+  assert.equal(p.el('selAll').checked, true);
+});
