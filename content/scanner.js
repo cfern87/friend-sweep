@@ -1331,7 +1331,19 @@
         warn("failed to remove", friend.name || friend.key, "—", res.error);
       }
       setItemState(i, res.ok ? "removed" : "failed", res.error);
-      if (progress) progress.current = -1;
+      // Pacing to the next friend (none after the last one). Randomized, from
+      // the user's removal-delay settings, to stay human-ish and avoid soft
+      // blocks.
+      const wait = i < friends.length - 1 ? jitter(delays.minSec * 1000, delays.maxSec * 1000) : 0;
+      if (progress) {
+        progress.current = -1;
+        progress.nextAt = wait ? Date.now() + wait : 0;
+      }
+      // Update the status line with the counter above it, before waiting on the
+      // background worker to save the result, so the two never disagree.
+      showHud(
+        `removing friends via API… ${done} removed${failed ? `, ${failed} failed` : ""} (${i + 1}/${total})`
+      );
       const reply = await send({
         cmd: "removalResult",
         friendKey: friend.key,
@@ -1341,9 +1353,6 @@
         // Persist a freshly-resolved id even on failure, so a retry skips lookup.
         profileId: resolvedId || undefined,
       });
-      showHud(
-        `removing friends via API… ${done} removed${failed ? `, ${failed} failed` : ""} (${i + 1}/${total})`
-      );
 
       // Too many failures in a row: the worker has already ended the job.
       if (reply && reply.stop) {
@@ -1360,13 +1369,7 @@
         return;
       }
 
-      // Pace between removals (no wait after the last one). Randomized, from the
-      // user's removal-delay settings, to stay human-ish and avoid soft blocks.
-      if (i < friends.length - 1 && !aborted) {
-        const wait = jitter(delays.minSec * 1000, delays.maxSec * 1000);
-        if (progress) progress.nextAt = Date.now() + wait;
-        await sleep(wait);
-      }
+      if (wait && !aborted) await sleep(wait);
     }
 
     if (aborted) return; // cancel already cleared the job and hid the HUD
