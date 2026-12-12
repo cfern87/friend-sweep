@@ -50,6 +50,8 @@ let lastMatched = 0;
 // Keys of every selectable row the current filter matches — not just the
 // visible page — so select-all/clear can act on the full set cheaply.
 let lastMatchedKeys = [];
+// Key of the last row ticked or unticked by hand: where a shift+click range starts.
+let selAnchor = null;
 // { at, days } of the last finished engagement scan — for "why suggested".
 let lastEngagementScan = null;
 
@@ -482,6 +484,7 @@ function render() {
   lastMatched = matched;
   lastMatchedKeys = allRows.filter((r) => !r.removedAt).map((r) => r.key);
 
+  const boxes = new Map(); // key -> row checkbox, for shift+click ranges
   for (const r of rows) {
     const tr = document.createElement("tr");
     if (r.removedAt) tr.className = "removed";
@@ -495,8 +498,18 @@ function render() {
     // Protected friends are still tickable — the selection drives bulk actions
     // generally, not just removal. Removal itself skips them (see btnRemove).
     if (r.whitelisted) cb.title = "Protected — selectable, but skipped by Remove selected";
-    cb.addEventListener("change", () => {
-      cb.checked ? selected.add(r.key) : selected.delete(r.key);
+    boxes.set(r.key, cb);
+    // Stop shift+click from also highlighting the text between the two rows.
+    cb.addEventListener("mousedown", (e) => { if (e.shiftKey) e.preventDefault(); });
+    // "click" rather than "change" because only it carries shiftKey; it fires
+    // for the keyboard too, and `checked` has already flipped by then.
+    cb.addEventListener("click", (e) => {
+      const on = cb.checked;
+      for (const key of e.shiftKey ? pageRange(selAnchor, r.key) : [r.key]) {
+        on ? selected.add(key) : selected.delete(key);
+        boxes.get(key).checked = on;
+      }
+      selAnchor = r.key;
       updateActionButtons();
       updateSelAllState(); // keep the page checkbox in step with the rows
     });
@@ -618,6 +631,16 @@ function renderPager(matched, start, count, pages) {
 // friends are off-limits; protected ones can be selected for bulk actions.
 function pageSelectable() {
   return lastPageRows.filter((r) => !r.removedAt);
+}
+
+// Selectable keys between two rows of this page, inclusive and in either
+// direction. Just `to` when `from` isn't on the page, so a range never reaches
+// rows that aren't on screen.
+function pageRange(from, to) {
+  const keys = pageSelectable().map((r) => r.key);
+  const a = keys.indexOf(from);
+  const b = keys.indexOf(to);
+  return a < 0 || b < 0 ? [to] : keys.slice(Math.min(a, b), Math.max(a, b) + 1);
 }
 
 // Has the selection been widened to everything the current filter matches?

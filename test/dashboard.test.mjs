@@ -53,6 +53,7 @@ function open(stored) {
     return (els[id] ||= element(tag.match(/class="([^"]*)"/)?.[1]));
   };
   const mem = structuredClone(stored);
+  const created = [];
   const asked = { alerts: [], confirms: [] };
   let reply;
   const answer = new Promise((r) => { reply = r; });
@@ -76,7 +77,7 @@ function open(stored) {
     chrome,
     document: {
       getElementById: byId,
-      createElement: () => element(),
+      createElement: () => { const e = element(); created.push(e); return e; },
       createTextNode: () => element(),
       createDocumentFragment: () => element(),
       querySelector: () => element(),
@@ -98,7 +99,9 @@ function open(stored) {
   });
   for (const src of scripts) vm.runInContext(src, context);
   const shown = (id) => !byId(id).classList.contains('hidden');
-  return { el: byId, shown, asked, reply };
+  // The row checkboxes of the latest render, top to bottom.
+  const boxes = (n) => created.filter((e) => e.type === 'checkbox').slice(-n);
+  return { el: byId, shown, asked, reply, boxes };
 }
 
 const session = { email: 'me@example.com' };
@@ -187,4 +190,43 @@ test('invert selection flips the ticked rows on the page', async () => {
   assert.equal(p.el('selAll').indeterminate, false);
   p.el('selInvert').listeners.click({ preventDefault() {} });
   assert.equal(p.el('selAll').checked, true);
+});
+
+const five = Object.fromEntries([...'abcde'].map((k) => [k, { key: k, name: k.toUpperCase() }]));
+/** Click a checkbox the way a browser does: it flips first, then the event fires. */
+const click = (cb, shiftKey = false) => { cb.checked = !cb.checked; cb.listeners.click({ shiftKey }); };
+const ticks = (p) => p.boxes(5).map((cb) => (cb.checked ? 'x' : '.')).join('');
+
+test('shift+click ticks and unticks everyone between two rows', async () => {
+  const p = open({ nafsAccount: session, nafsEntitlement: free, friends: five });
+  await settle();
+  const rows = p.boxes(5);
+  click(rows[1]);
+  click(rows[3], true);
+  assert.equal(ticks(p), '.xxx.');
+  assert.equal(p.el('btnRemove').textContent, 'Remove selected (3)');
+  click(rows[2], true); // upwards, and unticking
+  assert.equal(ticks(p), '.x...');
+  assert.equal(p.el('btnRemove').textContent, 'Remove selected (1)');
+});
+
+test('plain clicks, and shift+click with no starting row, touch one row', async () => {
+  const p = open({ nafsAccount: session, nafsEntitlement: free, friends: five });
+  await settle();
+  const rows = p.boxes(5);
+  click(rows[4], true);
+  click(rows[0]);
+  assert.equal(ticks(p), 'x...x');
+});
+
+test('a shift+click range skips removed rows', async () => {
+  const p = open({ nafsAccount: session, nafsEntitlement: free, friends: { ...five, c: { ...five.c, removedAt: 1 } } });
+  await settle();
+  const rows = p.boxes(5);
+  const live = rows.filter((cb) => !cb.disabled);
+  assert.equal(live.length, 4);
+  click(live[0]);
+  click(live[3], true);
+  assert.equal(p.el('btnRemove').textContent, 'Remove selected (4)');
+  assert.equal(rows.find((cb) => cb.disabled).checked, false);
 });
