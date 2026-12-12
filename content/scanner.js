@@ -62,7 +62,7 @@
     const finished = /^done\b/i.test(text);
     overlay.classList.toggle("is-done", finished);
     overlay.querySelector(".friendsweep-overlay-title").textContent = finished
-      ? "All done — you can close this window"
+      ? "All done — this window closes by itself"
       : "Removing friends — don't close this window";
     overlay.querySelector(".friendsweep-overlay-sub").textContent = finished
       ? ""
@@ -1364,7 +1364,7 @@
     setCloseGuard(false);
     await send({ cmd: "removalBatchComplete" });
     showHud(
-      `done — removed ${done} friend${done === 1 ? "" : "s"}${failed ? `, ${failed} failed` : ""}. You can close this tab.`
+      `done — removed ${done} friend${done === 1 ? "" : "s"}${failed ? `, ${failed} failed` : ""}.`
     );
     await sleep(4000);
     hideHud();

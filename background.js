@@ -309,6 +309,7 @@ async function failJob(job, error) {
   await chrome.alarms.clear(ALARM_CHAIN);
   await endJob(job, "error", error);
   await setJob(job);
+  await closeRemovalTab(job);
 }
 
 // Mark a job complete. A finished job lingers just long enough for the
@@ -421,6 +422,16 @@ async function openJobTab(url, preferTabId) {
 
 function sendToTab(tabId, msg) {
   return chrome.tabs.sendMessage(tabId, msg).catch(() => null);
+}
+
+// Close the Facebook tab of a removal that was stopped or failed (finishJob
+// closes the tab of one that completed). The page is told to abort first: that
+// drops its "Leave site?" guard, which would otherwise hold the tab open. Call
+// once the job is no longer "running", or tabs.onRemoved reports it as failed.
+async function closeRemovalTab(job) {
+  if (!job || job.type !== "removal" || job.tabId == null) return;
+  await sendToTab(job.tabId, { cmd: "abort" });
+  await chrome.tabs.remove(job.tabId).catch(() => {});
 }
 
 // ---------------------------------------------------------------- queue
@@ -1539,6 +1550,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           });
         }
         await clearJob();
+        await closeRemovalTab(job);
         await pumpQueue();
         sendResponse({ ok: true });
         break;
@@ -1736,6 +1748,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.storage.local.remove(QUEUE_KEY);
         await FriendSync.wipeEverywhere();
         await chrome.storage.local.remove(LOG_KEY);
+        await closeRemovalTab(job);
         sendResponse({ ok: true });
         break;
       }
