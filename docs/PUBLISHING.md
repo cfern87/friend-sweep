@@ -65,7 +65,7 @@ The strongest *accurate* statement of how FriendSweep acts:
 - **FriendSweep only acts when you tell it to.** Every scan and every removal is started by you — by clicking it, or, for scans only, by a schedule you switch on yourself.
 - **Removals are never scheduled.** A removal only runs after you select the people, review the confirmation listing them, and confirm.
 - **Everything is cancellable.** Any running scan or removal can be cancelled at any moment from the dashboard; a schedule can be switched off at any time; closing the Facebook tab stops the job.
-- **Built-in limits you control:** a per-run removal cap (default 20) and a randomized delay between removals (default 30–60 s; the extension never goes under 30 s).
+- **Built-in limits you control:** a daily removal limit (default 75), an automatic stop after repeated failures in a row (default 5) and a randomized delay between removals (default 30–60 s; the extension never goes under 30 s).
 - **You review before you act.** Suggestions are informational. FriendSweep never removes anyone you didn't select, and protected friends are skipped even if selected.
 
 Note on wording: an absolute claim like "nothing in FriendSweep ever runs without the user" is **not** accurate while the Scheduled scans feature exists — once switched on, those scans run unattended at the chosen interval. Either keep the wording above (which is true), or remove the Scheduled scans feature if you want the absolute claim.

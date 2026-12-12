@@ -5,7 +5,7 @@
 // sync.js mirrors that data into chrome.storage.sync across browsers, and into
 // Google Drive (drive.js) on browsers that connected it.
 
-importScripts("drive.js", "sync.js", "license.js", "inbound.js");
+importScripts("drive.js", "sync.js", "license.js", "inbound.js", "shared/failure-streak.js");
 
 const FB = "https://www.facebook.com";
 
@@ -701,10 +701,8 @@ function removedToday(friends) {
 // the tab is free. Called from the queue, so it runs with the job slot held.
 async function prepareRemoval(friendKeys) {
   const { friends = {}, settings = {} } = await getStore(["friends", "settings"]);
-  const cap = settings.maxRemovalsPerRun || 20;
   let queue = friendKeys
-    .filter((k) => friends[k] && !friends[k].removedAt && !friends[k].goneAt && !friends[k].whitelisted)
-    .slice(0, cap);
+    .filter((k) => friends[k] && !friends[k].removedAt && !friends[k].goneAt && !friends[k].whitelisted);
   if (!queue.length) return { ok: false, error: "Nobody in the selection can be removed." };
 
   // Daily cap: a fast day of unfriending is what gets accounts action-blocked.
@@ -868,9 +866,29 @@ async function removalNext() {
   // (via its "getJob" handshake), so nothing else to do here.
 }
 
+// Too many failures in a row: stop the removal (see shared/failure-streak.js).
+// It ends as a failed job, so nothing queued behind it starts until the user has
+// seen the banner, and the Facebook tab stays open for them to look at. The time
+// is a synced setting because Facebook limits the account, not the browser.
+async function stopForFailures(job) {
+  await withStoreLock(async () => {
+    const { settings = {} } = await getStore("settings");
+    const now = Date.now();
+    settings.failureStoppedAt = now;
+    settings._ts = { ...(settings._ts || {}), failureStoppedAt: now };
+    await setStore({ settings });
+  });
+  await failJob(job, FailureStreak.stopMessage(job.failStreak));
+}
+
+// Records one friend's outcome. Returns true when the removal has been stopped,
+// which tells a batch running in the content script to send nothing more.
 async function handleRemovalResult(msg) {
   const job = await getJob();
-  if (!job || job.type !== "removal") return;
+  if (!job || job.type !== "removal") return false;
+  const { settings = {} } = await getStore("settings");
+  job.failStreak = msg.ok ? 0 : (job.failStreak || 0) + 1;
+  const tooManyFailures = job.failStreak >= FailureStreak.limitFrom(settings);
 
   // Batch mode: the content script drives the loop and pacing, sending one
   // result per friend. We just record each outcome; completion arrives as a
@@ -898,13 +916,16 @@ async function handleRemovalResult(msg) {
       job.failed.push({ key: msg.friendKey, error: msg.error || "unknown" });
       job.progress.failed++;
     }
+    if (tooManyFailures) {
+      await stopForFailures(job);
+      return true;
+    }
     await setJob(job);
-    return;
+    return false;
   }
 
-  if (job.current !== msg.friendKey) return;
+  if (job.current !== msg.friendKey) return false;
 
-  const { settings = {} } = await getStore("settings");
   await withStoreLock(async () => {
     const { friends = {} } = await getStore("friends");
     if (recordRemovalOutcome(friends, msg.friendKey, msg.ok, msg.error, msg.log)) await setStore({ friends });
@@ -919,9 +940,13 @@ async function handleRemovalResult(msg) {
   }
   job.current = null;
 
+  if (tooManyFailures) {
+    await stopForFailures(job);
+    return true;
+  }
   if (!job.queue.length) {
     await finishJob(job);
-    return;
+    return false;
   }
 
   // Randomized human-ish pacing between removals. chrome.alarms survives
@@ -932,6 +957,7 @@ async function handleRemovalResult(msg) {
   job.nextStepAt = Date.now() + delaySec * 1000;
   await setJob(job);
   chrome.alarms.create(ALARM_REMOVAL, { delayInMinutes: delaySec / 60 });
+  return false;
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -1808,8 +1834,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           };
           if (job.mode === "batch") {
             // Hand the content script the whole queue's friend records so it can
-            // remove them all from this one tab.
-            const list = job.queue.map((k) => friends[k]).filter(Boolean);
+            // remove them all from this one tab. If the page was reloaded
+            // part-way, friends already handled aren't sent to Facebook again.
+            const handled = new Set([...(job.done || []), ...(job.failed || []).map((f) => f.key)]);
+            const list = job.queue.filter((k) => !handled.has(k)).map((k) => friends[k]).filter(Boolean);
             sendResponse({ job, friends: list, daily, ...ids });
           } else {
             const f = friends[job.current];
@@ -1834,8 +1862,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       case "removalResult":
-        await handleRemovalResult(msg);
-        sendResponse({ ok: true });
+        sendResponse({ ok: true, stop: await handleRemovalResult(msg) });
         break;
       case "removalBatchComplete": {
         const job = await getJob();

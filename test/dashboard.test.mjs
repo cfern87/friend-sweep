@@ -230,3 +230,15 @@ test('a shift+click range skips removed rows', async () => {
   assert.equal(p.el('btnRemove').textContent, 'Remove selected (4)');
   assert.equal(rows.find((cb) => cb.disabled).checked, false);
 });
+
+test('removing again within 24 hours of an automatic stop warns first', async () => {
+  for (const [settings, warned] of [[{ failureStoppedAt: Date.now() - 1000 }, true], [{}, false]]) {
+    const p = open({ nafsAccount: session, nafsEntitlement: free, friends, settings });
+    await settle();
+    p.el('selAll').listeners.change();
+    p.el('btnRemove').listeners.click();
+    assert.equal(p.asked.confirms.length, 1);
+    assert.match(p.asked.confirms[0], /Unfriend 2 people\?/);
+    assert.equal(/WARNING/.test(p.asked.confirms[0]), warned);
+  }
+});

@@ -1332,7 +1332,7 @@
       }
       setItemState(i, res.ok ? "removed" : "failed", res.error);
       if (progress) progress.current = -1;
-      await send({
+      const reply = await send({
         cmd: "removalResult",
         friendKey: friend.key,
         ok: res.ok,
@@ -1344,6 +1344,21 @@
       showHud(
         `removing friends via API… ${done} removed${failed ? `, ${failed} failed` : ""} (${i + 1}/${total})`
       );
+
+      // Too many failures in a row: the worker has already ended the job.
+      if (reply && reply.stop) {
+        warn("stopping: too many failed removals in a row");
+        if (progress) {
+          progress.finished = true;
+          progress.nextAt = 0;
+          renderProgress();
+        }
+        setCloseGuard(false);
+        showHud(`stopped after too many failures in a row — ${done} removed, ${failed} failed. Check Facebook for a warning; the dashboard has the details.`);
+        await sleep(15000);
+        hideHud();
+        return;
+      }
 
       // Pace between removals (no wait after the last one). Randomized, from the
       // user's removal-delay settings, to stay human-ish and avoid soft blocks.

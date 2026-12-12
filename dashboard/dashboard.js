@@ -7,10 +7,11 @@ const $ = (id) => document.getElementById(id);
 try { $("navVersion").textContent = "v" + chrome.runtime.getManifest().version; } catch (e) { /* cosmetic */ }
 
 const SETTINGS_DEFAULTS = {
-  maxRemovalsPerRun: 20,
   removeDelayMinSec: 30,
   removeDelayMaxSec: 60,
   maxRemovalsPerDay: 75,
+  // Failed removals in a row that stop a removal.
+  failureStreakLimit: FailureStreak.DEFAULT_LIMIT,
   // Seconds between pressing Remove and anything reaching Facebook (0 = off).
   undoDelaySec: 30,
   // Protected friends are ones you've already decided to keep, so they're
@@ -955,7 +956,7 @@ function retryButton(failedJob) {
     ? "Removes the friends this run didn't get to. The usual undo window applies."
     : "Runs this scan again, along with any scans that were to follow it.";
   btn.addEventListener("click", async () => {
-    if (left && !confirm(`Remove the remaining ${left} ${left === 1 ? "friend" : "friends"}?`)) return;
+    if (left && !confirm(`${riskNote()}Remove the remaining ${left} ${left === 1 ? "friend" : "friends"}?`)) return;
     btn.disabled = true;
     const resp = await runCmd({ cmd: "retryJob" });
     if (!resp || !resp.ok) btn.disabled = false;
@@ -964,6 +965,10 @@ function retryButton(failedJob) {
 }
 
 function dismissJob() {
+  // Dismissing a failed job lets the queue go on. Right after a run of failures
+  // that could start another removal, so it asks.
+  if (job && job.status === "error" && riskNote() && queue.some((q) => q.kind === "removal") &&
+      !confirm(`${riskNote()}Dismissing this starts the next removal in the queue. Go ahead?`)) return;
   if (jobDismissTimer) {
     clearTimeout(jobDismissTimer);
     jobDismissTimer = null;
@@ -983,8 +988,8 @@ function scheduleJobDismiss() {
 }
 
 function renderSettings() {
-  $("setMaxRemovals").value = settings.maxRemovalsPerRun;
   $("setMaxPerDay").value = settings.maxRemovalsPerDay;
+  $("setFailLimit").value = FailureStreak.limitFrom(settings);
   $("setDelayMin").value = settings.removeDelayMinSec;
   $("setDelayMax").value = settings.removeDelayMaxSec;
   $("setUndoSec").value = undoSec();
@@ -1153,8 +1158,6 @@ function confirmAndRemove(selection, skipped = 0) {
   if (!selection.length) return false;
   const names = selection.map((k) => friends[k] && friends[k].name).filter(Boolean);
   const preview = names.slice(0, 8).join(", ") + (names.length > 8 ? "…" : "");
-  const cap = settings.maxRemovalsPerRun;
-  const capNote = selection.length > cap ? ` (capped at ${cap} this run)` : "";
   // With the plan not yet known, treat it as unlimited here: the worker checks
   // the allowance before anything is removed.
   const a = !account || account.planUnknown ? { isPro: true } : account;
@@ -1171,17 +1174,17 @@ function confirmAndRemove(selection, skipped = 0) {
     $("setMaxPerDay").focus();
     return false;
   }
-  const dayNote = leftToday < Math.min(selection.length, cap)
+  const dayNote = leftToday < selection.length
     ? `\n\nDaily safety limit: only ${leftToday} more today, so the rest wait for tomorrow (you can raise the limit in Settings).`
     : "";
   const allowanceNote =
-    !a.isPro && a.removalsRemaining < Math.min(selection.length, cap)
+    !a.isPro && a.removalsRemaining < selection.length
       ? `\n\nFree plan: only ${a.removalsRemaining} more removals this month, so the rest of the selection will be held back.`
       : "";
   const skipNote = skipped
     ? `\n\n${skipped} protected ${skipped === 1 ? "friend" : "friends"} in the selection will be skipped — use "Unprotect selected" first if you meant to include them.`
     : "";
-  if (!confirm(`Unfriend ${selection.length} people${capNote}?\n\n${preview}${skipNote}${dayNote}${allowanceNote}\n\n${waitNote()}${undoNote()}`)) return false;
+  if (!confirm(`${riskNote()}Unfriend ${selection.length} people?\n\n${preview}${skipNote}${dayNote}${allowanceNote}\n\n${waitNote()}${undoNote()}`)) return false;
   runCmd({ cmd: "startRemoval", friendKeys: selection });
   return true;
 }
@@ -1304,8 +1307,8 @@ $("fltHideProtected").addEventListener("change", () => {
 $("btnSaveSettings").addEventListener("click", async () => {
   const min = Math.max(30, parseInt($("setDelayMin").value, 10) || 30);
   await saveSettings({
-    maxRemovalsPerRun: Math.max(1, parseInt($("setMaxRemovals").value, 10) || 20),
     maxRemovalsPerDay: Math.min(200, Math.max(1, parseInt($("setMaxPerDay").value, 10) || SETTINGS_DEFAULTS.maxRemovalsPerDay)),
+    failureStreakLimit: FailureStreak.clampLimit(parseInt($("setFailLimit").value, 10)),
     removeDelayMinSec: min,
     removeDelayMaxSec: Math.max(min, parseInt($("setDelayMax").value, 10) || 60),
     undoDelaySec: (() => {
@@ -1555,6 +1558,16 @@ window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
 
 function jobIsActive() {
   return !!(job && (job.status === "running" || job.status === "queued"));
+}
+
+// Leads every confirm box that would start a removal within 24 hours of one
+// that stopped itself after too many failures in a row.
+function riskNote() {
+  const until = FailureStreak.riskyUntil(settings);
+  if (!until) return "";
+  const when = new Date(until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return "⚠ WARNING: a removal stopped automatically less than 24 hours ago after repeated failures. " +
+    `Removing more people this soon may risk having your Facebook account suspended. It is safer to wait until ${when}.\n\n`;
 }
 
 // Says so in the confirm box when the removal won't start straight away.
