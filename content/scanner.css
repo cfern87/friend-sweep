@@ -17,7 +17,7 @@
   text-overflow: ellipsis;
 }
 
-/* Full-page dimmer shown while friends are being removed. It also swallows
+/* Full-page dimmer shown while friends are being removed or scanned. It also swallows
    the user's clicks on the page; the script's own clicks are dispatched
    straight to elements, so they still go through. */
 .friendsweep-overlay {
@@ -234,4 +234,16 @@
 
 .friendsweep-progress.is-finished .friendsweep-progress-bar {
   opacity: 0.85;
+}
+
+/* A friend scan has no queue to count through, so of the progress panel it
+   keeps only the Stop button. */
+.friendsweep-overlay.is-scan .friendsweep-progress > :not(.friendsweep-progress-actions),
+.friendsweep-overlay.is-scan .friendsweep-progress-toggle {
+  display: none;
+}
+
+.friendsweep-overlay.is-scan .friendsweep-progress-actions {
+  justify-content: center;
+  margin-top: 0;
 }

@@ -22,16 +22,33 @@
   // ------------------------------------------------------------- HUD
 
   let hud = null;
-  // Removal jobs dim the whole page and show a large "don't close this
-  // window" notice instead of the small pill, because closing the tab
-  // mid-removal leaves the job half done. Set by the removal entry points.
-  let removalOverlay = false;
+  // Removals and friend scans dim the whole page and show a large "don't close
+  // this window" notice instead of the small pill, because closing the tab
+  // partway leaves the job half done. Set by each job's entry point; null
+  // means the pill.
+  let overlayKind = null; // "removal" | "scan"
+  const OVERLAY_TEXT = {
+    removal: {
+      title: "Removing friends — don't close this window",
+      sub: "Closing this window or tab stops the removal partway through. Leave it open and don't click on the page; it will tell you when it's finished.",
+      done: "All done — this window closes by itself",
+      stop: "Stop removing",
+      confirm: "Stop removing friends?\n\nAnyone already removed stays removed.",
+    },
+    scan: {
+      title: "Scanning friends — don't close this window",
+      sub: "Closing this window or tab stops the scan partway through. Leave it open and don't click on the page; it will tell you when it's finished. The page reloads a couple of times along the way.",
+      done: "Friend scan finished",
+      stop: "Stop scanning",
+      confirm: "Stop scanning friends?\n\nAnything found so far is kept.",
+    },
+  };
   let overlay = null;
 
-  // While a removal is running, closing or reloading this tab asks the
+  // While a removal or friend scan is running, closing or reloading this tab asks the
   // browser's "Leave site?" question first. The guard is dropped before every
   // message that lets the background worker move or close the tab itself
-  // (next profile, fallback, finish, stop), so the extension never trips it.
+  // (next profile or scan page, fallback, finish, stop), so the extension never trips it.
   // Browsers only show the question once the page has had a click or key
   // press, and they use their own wording, not ours.
   let closeGuard = false;
@@ -48,7 +65,10 @@
   }
 
   function showHud(text) {
-    if (removalOverlay) return showOverlay(text);
+    // A stopped job can still be finishing its last step; don't let it bring
+    // the notice back after the abort cleared it.
+    if (aborted) return;
+    if (overlayKind) return showOverlay(text);
     if (!hud) {
       hud = document.createElement("div");
       hud.className = "friendsweep-hud";
@@ -60,21 +80,24 @@
   function showOverlay(text) {
     ensureOverlay();
     const finished = /^done\b/i.test(text);
+    const words = OVERLAY_TEXT[overlayKind];
     overlay.classList.toggle("is-done", finished);
     overlay.querySelector(".friendsweep-overlay-title").textContent = finished
-      ? "All done — this window closes by itself"
-      : "Removing friends — don't close this window";
+      ? words.done
+      : words.title;
     overlay.querySelector(".friendsweep-overlay-sub").textContent = finished
       ? ""
-      : "Closing this window or tab stops the removal partway through. Leave it open and don't click on the page; it will tell you when it's finished.";
+      : words.sub;
     overlay.querySelector(".friendsweep-overlay-status").textContent = text;
+    // A scan has no progress panel to hide its Stop button when it's over.
+    if (overlayKind === "scan") overlay.querySelector(".friendsweep-progress-stop").hidden = finished;
     renderProgress();
   }
 
   function ensureOverlay() {
     if (!overlay) {
       overlay = document.createElement("div");
-      overlay.className = "friendsweep-overlay";
+      overlay.className = "friendsweep-overlay" + (overlayKind === "scan" ? " is-scan" : "");
       overlay.innerHTML =
         '<div class="friendsweep-overlay-card" role="alertdialog">' +
         '<div class="friendsweep-overlay-brand">Not Another Friend Sweeper</div>' +
@@ -87,14 +110,16 @@
         '<div class="friendsweep-progress-daily"></div>' +
         '<div class="friendsweep-progress-actions">' +
         '<button type="button" class="friendsweep-progress-toggle" aria-expanded="false">Show who\'s left</button>' +
-        '<button type="button" class="friendsweep-progress-stop">Stop removing</button>' +
+        '<button type="button" class="friendsweep-progress-stop"></button>' +
         "</div>" +
         '<ul class="friendsweep-progress-list" hidden></ul>' +
         "</div>" +
         '<div class="friendsweep-overlay-status" aria-live="polite"></div>' +
         "</div>";
       overlay.querySelector(".friendsweep-progress-toggle").addEventListener("click", toggleProgressList);
-      overlay.querySelector(".friendsweep-progress-stop").addEventListener("click", stopRemoval);
+      const stop = overlay.querySelector(".friendsweep-progress-stop");
+      stop.textContent = OVERLAY_TEXT[overlayKind].stop;
+      stop.addEventListener("click", stopJob);
       document.documentElement.appendChild(overlay);
       // Rows may have been queued before the overlay existed.
       if (progress) progress.items.forEach((item) => overlay.querySelector(".friendsweep-progress-list").appendChild(item.el));
@@ -255,8 +280,8 @@
     }
   }
 
-  async function stopRemoval() {
-    if (!confirm("Stop removing friends?\n\nAnyone already removed stays removed.")) return;
+  async function stopJob() {
+    if (!confirm(OVERLAY_TEXT[overlayKind].confirm)) return;
     const stop = overlay && overlay.querySelector(".friendsweep-progress-stop");
     if (stop) {
       stop.disabled = true;
@@ -360,6 +385,20 @@
   }
 
   // ------------------------------------------------------------- friend scan
+
+  // Every page of a friend scan (list, recently added, activity log) shows the
+  // full-page notice and asks before the tab is closed.
+  function startScanOverlay() {
+    overlayKind = "scan";
+    setCloseGuard(true);
+  }
+
+  // A page's last result makes the background worker move this tab to the next
+  // page or close it, so let the tab go first.
+  function sendScanDone(msg) {
+    setCloseGuard(false);
+    return send({ ...msg, done: true });
+  }
 
   // Anchor texts that point at a profile but are NOT the person's name:
   // the "N mutual friends" link, follower counts, action buttons, etc.
@@ -487,7 +526,7 @@
     if (!friends.length) return false; // empty API result is suspicious; use DOM
     const withId = friends.filter((f) => f.profileId).length;
     log("friend scan: captured", friends.length, "friends via API,", withId, "with numeric ids");
-    await send({ cmd: "friendScanResult", friends, phase: "all", done: true, complete: !!result.complete });
+    await sendScanDone({ cmd: "friendScanResult", friends, phase: "all", complete: !!result.complete });
     showHud(`${friends.length} friends captured via API — now capturing friend order…`);
     await sleep(3000);
     hideHud();
@@ -495,6 +534,7 @@
   }
 
   async function runFriendScan(selfUrl, phase) {
+    startScanOverlay();
     // The full-list phase can use the fast GraphQL path; the "recent order"
     // phase relies on the Recently-Added tab's DOM ordering, so it stays below.
     if (phase !== "recent") {
@@ -532,7 +572,7 @@
     }
 
     const friends = extractFriends(selfUrl);
-    await send({ cmd: "friendScanResult", friends, phase, done: true });
+    await sendScanDone({ cmd: "friendScanResult", friends, phase });
     if (phase === "recent") {
       showHud(`friend order captured for ${friends.length} friends — now capturing friend dates…`);
     } else {
@@ -630,6 +670,7 @@
   }
 
   async function runFriendDatesScan() {
+    startScanOverlay();
     showHud("scanning friendship dates… don't touch this tab");
     const seenRows = new WeakSet();
     let total = 0;
@@ -654,7 +695,7 @@
       lastHeight = h;
     }
 
-    await send({ cmd: "friendDatesResult", entries: [], done: true });
+    await sendScanDone({ cmd: "friendDatesResult", entries: [] });
     showHud(`done — ${total} friendship dates captured. You can close this tab.`);
     await sleep(4000);
     hideHud();
@@ -1094,7 +1135,7 @@
   }
 
   async function runUnfriend(friend, job, daily) {
-    removalOverlay = true;
+    overlayKind = "removal";
     const trace = removalTrace(friend, "per-profile");
     startSingleProgress(friend.name, job, daily);
     showHud(`removing ${friend.name}…`);
@@ -1234,7 +1275,7 @@
     const total = friends.length;
     const avgPaceSec = (delays.minSec + delays.maxSec) / 2;
 
-    removalOverlay = true;
+    overlayKind = "removal";
     startProgress(friends.map((f) => f.name || f.key), daily, avgPaceSec);
     showHud(`removing ${total} friend${total === 1 ? "" : "s"} via API… don't touch this tab`);
     log("batch removal starting for", total, "friend(s)");
@@ -1429,6 +1470,7 @@
       }
     } catch (e) {
       if (e.message !== "aborted") {
+        setCloseGuard(false); // the background worker may close this tab
         await send({ cmd: "jobError", error: String(e) });
       }
       hideHud();
