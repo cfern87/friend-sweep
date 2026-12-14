@@ -22,11 +22,11 @@
   // ------------------------------------------------------------- HUD
 
   let hud = null;
-  // Removals and friend scans dim the whole page and show a large "don't close
+  // Removals and scans dim the whole page and show a large "don't close
   // this window" notice instead of the small pill, because closing the tab
   // partway leaves the job half done. Set by each job's entry point; null
   // means the pill.
-  let overlayKind = null; // "removal" | "scan"
+  let overlayKind = null; // "removal" | "scan" | "engagement"
   const OVERLAY_TEXT = {
     removal: {
       title: "Removing friends — don't close this window",
@@ -42,10 +42,17 @@
       stop: "Stop scanning",
       confirm: "Stop scanning friends?\n\nAnything found so far is kept.",
     },
+    engagement: {
+      title: "Scanning engagement — don't close this window",
+      sub: "Closing this window or tab stops the scan partway through. Leave it open and don't click on the page; it will tell you when it's finished. A long look-back can take a while.",
+      done: "Engagement scan finished",
+      stop: "Stop scanning",
+      confirm: "Stop scanning engagement?\n\nAnything found so far is kept.",
+    },
   };
   let overlay = null;
 
-  // While a removal or friend scan is running, closing or reloading this tab asks the
+  // While a removal or scan is running, closing or reloading this tab asks the
   // browser's "Leave site?" question first. The guard is dropped before every
   // message that lets the background worker move or close the tab itself
   // (next profile or scan page, fallback, finish, stop), so the extension never trips it.
@@ -90,14 +97,14 @@
       : words.sub;
     overlay.querySelector(".friendsweep-overlay-status").textContent = text;
     // A scan has no progress panel to hide its Stop button when it's over.
-    if (overlayKind === "scan") overlay.querySelector(".friendsweep-progress-stop").hidden = finished;
+    if (overlayKind !== "removal") overlay.querySelector(".friendsweep-progress-stop").hidden = finished;
     renderProgress();
   }
 
   function ensureOverlay() {
     if (!overlay) {
       overlay = document.createElement("div");
-      overlay.className = "friendsweep-overlay" + (overlayKind === "scan" ? " is-scan" : "");
+      overlay.className = "friendsweep-overlay" + (overlayKind === "removal" ? "" : " is-scan");
       overlay.innerHTML =
         '<div class="friendsweep-overlay-card" role="alertdialog">' +
         '<div class="friendsweep-overlay-brand">Not Another Friend Sweeper</div>' +
@@ -386,10 +393,10 @@
 
   // ------------------------------------------------------------- friend scan
 
-  // Every page of a friend scan (list, recently added, activity log) shows the
-  // full-page notice and asks before the tab is closed.
-  function startScanOverlay() {
-    overlayKind = "scan";
+  // Every scan page (friends list, recently added, activity log, timeline) shows
+  // the full-page notice and asks before the tab is closed.
+  function startScanOverlay(kind = "scan") {
+    overlayKind = kind;
     setCloseGuard(true);
   }
 
@@ -1004,7 +1011,7 @@
     }
     if (!result || !result.ok) return false;
 
-    await send({ cmd: "engagementResult", events: [], postsScanned: result.postsScanned, done: true });
+    await sendScanDone({ cmd: "engagementResult", events: [], postsScanned: result.postsScanned });
     showHud(
       `done — scanned ${result.postsScanned} posts via API (${totalEvents} engagement events). You can close this tab.`
     );
@@ -1014,6 +1021,7 @@
   }
 
   async function runEngagementScan(job, selfUrl) {
+    startScanOverlay("engagement");
     try {
       if (await runEngagementScanGraph(job, selfUrl)) return;
     } catch (e) {
@@ -1100,7 +1108,7 @@
       }
     }
 
-    await send({ cmd: "engagementResult", events: [], postsScanned, done: true });
+    await sendScanDone({ cmd: "engagementResult", events: [], postsScanned });
     showHud(
       reachedEnd
         ? `done — covered the full ${days}-day window (${postsScanned} posts). You can close this tab.`

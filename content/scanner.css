@@ -236,7 +236,7 @@
   opacity: 0.85;
 }
 
-/* A friend scan has no queue to count through, so of the progress panel it
+/* A scan has no queue to count through, so of the progress panel it
    keeps only the Stop button. */
 .friendsweep-overlay.is-scan .friendsweep-progress > :not(.friendsweep-progress-actions),
 .friendsweep-overlay.is-scan .friendsweep-progress-toggle {

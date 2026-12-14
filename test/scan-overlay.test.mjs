@@ -1,4 +1,4 @@
-// A friend scan covers the page with the same "don't close this window" notice
+// A scan covers the page with the same "don't close this window" notice
 // as a removal, and asks before the tab is closed — except when the extension
 // itself is about to move or close the tab.
 import { test } from 'node:test';
@@ -48,6 +48,7 @@ function run(job, { graph, onSend = () => {}, body = { scrollHeight: 0 } } = {})
         return el;
       },
       querySelector: () => main,
+      querySelectorAll: () => [],
       documentElement: element(),
       body,
     },
@@ -122,6 +123,33 @@ for (const job of [
     assert.equal(page.sent.at(-1).guarded, false);
   });
 }
+
+test('an engagement scan through the API shows the notice until its last result', async () => {
+  let during;
+  const page = run({ type: 'engagementScan', days: 30 }, {
+    graph: graph({
+      getActorId: () => '99',
+      scanEngagement: async ({ onPost }) => {
+        await onPost({ feedbackId: 'p1', atMs: 1, reactions: [{ profileId: '1' }], comments: [], postsScanned: 1 });
+        return { ok: true, postsScanned: 1 };
+      },
+    }),
+    onSend: (msg, p) => {
+      if (!msg.done) during = [p.text('.friendsweep-overlay-title'), p.text('.friendsweep-progress-stop')];
+    },
+  });
+  await until(() => page.sent.some((s) => s.msg.done) && page.overlay().removed);
+  assert.deepEqual(during, ["Scanning engagement — don't close this window", 'Stop scanning']);
+  assert.deepEqual(page.sent.map((s) => [s.msg.done, s.guarded]), [[false, true], [true, false]]);
+});
+
+test('the page-reading engagement scan is guarded until its last result', async () => {
+  let guardedBefore = false;
+  const page = run({ type: 'engagementScan', days: 30 });
+  await until(() => (guardedBefore ||= page.guarded) && page.sent.some((s) => s.msg.done));
+  assert.match(page.overlay().className, /is-scan/);
+  assert.equal(page.sent.at(-1).guarded, false);
+});
 
 test('Stop scanning cancels the job and the notice stays gone', async () => {
   let overlays;
