@@ -7,6 +7,7 @@
 //
 //   --no-publish   build and zip only (what `npm run package` used to do)
 //   --staged       after approval, hold the release until you click Publish
+//   --skip-tests   don't run the test suite first (emergency only)
 //
 // Run it deliberately before a submission — NOT from a git hook. Every build
 // bumps the version, so building here, on demand, means the filename always
@@ -24,6 +25,7 @@
 //      and rejects an upload whose key doesn't match it.
 //   4. Every file the manifest points at must be in the archive.
 
+import { execFileSync } from 'child_process';
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, existsSync } from 'fs';
 import { join, dirname, resolve, relative } from 'path';
 import { fileURLToPath } from 'url';
@@ -65,6 +67,23 @@ function referencedPaths(node, found = new Set()) {
 function fail(message) {
   console.error(`\n  x ${message}\n`);
   process.exit(1);
+}
+
+// 0. The FULL test suite must pass before anything is built, packaged or
+//    uploaded — the same rule as the CRM's deploy. Feature work runs only the
+//    tests it adds or touches; the deploy (nightly) runs everything, so what
+//    those narrower runs missed is caught before it ships. Runs before the
+//    build, so a failing suite doesn't leave a version bump behind.
+//    --skip-tests is for an emergency only.
+if (!args.has('--skip-tests')) {
+  console.log('  Running the full test suite ...\n');
+  try {
+    // An explicit pattern: a bare `--test` also finds the copies under
+    // .claude/worktrees/, which would run (and fail on) other sessions' work.
+    execFileSync(process.execPath, ['--test', '--test-reporter=dot', 'test/**/*.test.mjs'], { cwd: root, stdio: 'inherit' });
+  } catch {
+    fail('The test suite failed. Nothing was built, packaged or uploaded.');
+  }
 }
 
 // 1. Build — which bumps the version, like every build (SKIP_VERSION_BUMP=1 to

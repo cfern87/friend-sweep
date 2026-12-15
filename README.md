@@ -103,13 +103,13 @@ npm run icons
 ### Deploy to the Chrome Web Store
 
 ```bash
-npm run deploy                    # build (bumps the version), zip, upload, submit for review
+npm run deploy                    # full test suite, then build (bumps the version), zip, upload, submit for review
 npm run deploy -- --staged        # same, but after approval it waits for you to click Publish
 npm run deploy -- --no-publish    # build and zip only (the old `npm run package`)
 node scripts/publish-extension.mjs --status   # read-only: credentials check + store state
 ```
 
-Builds `build/` (bumping the version, like every build) and writes the upload zip to `dist/not-another-friend-sweeper-<version>.zip`. It then uploads the zip to the store item through the Chrome Web Store API v2 and submits it. The script refuses to write a package whose manifest isn't at the archive root, that references a missing file, or that carries a `key` field. Without credentials it still writes the zip, then exits 1 and lists what's missing. One-time credential setup: [docs/chrome-web-store-publishing.md](docs/chrome-web-store-publishing.md). The same zip uploads to Edge Add-ons by hand.
+Runs the full test suite first (`test/**/*.test.mjs`; nothing is built if it fails; `--skip-tests` for an emergency only), then builds `build/` (bumping the version, like every build) and writes the upload zip to `dist/not-another-friend-sweeper-<version>.zip`. It then uploads the zip to the store item through the Chrome Web Store API v2 and submits it. The script refuses to write a package whose manifest isn't at the archive root, that references a missing file, or that carries a `key` field. Without credentials it still writes the zip, then exits 1 and lists what's missing. One-time credential setup: [docs/chrome-web-store-publishing.md](docs/chrome-web-store-publishing.md). The same zip uploads to Edge Add-ons by hand.
 
 After a `git pull`, the post-merge hook rebuilds `build/` without bumping, so the unpacked extension isn't left running stale code (`npm install` turns the hooks on).
 
