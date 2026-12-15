@@ -24,6 +24,20 @@ test('deploy runs the whole test suite before it builds anything', () => {
   const builds = src.indexOf('build({');
   assert.ok(runsTests > 0, 'package-extension.mjs no longer runs the tests');
   assert.ok(builds > 0, 'package-extension.mjs no longer builds');
-  assert.ok(runsTests < builds, 'the tests must run before the build, so a failure leaves no version bump');
+  assert.ok(runsTests < builds, 'the tests must run before the build, so a failure ships nothing');
   assert.match(src, /'test\/\*\*\/\*\.test\.mjs'/, 'the suite must be named by path, not picked up from .claude/worktrees');
+});
+
+test('deploy never bumps, and checks the release before it runs anything', () => {
+  const src = readFileSync(join(scripts, 'package-extension.mjs'), 'utf8');
+  assert.match(src, /build\(\{ bump: false \}\)/, 'a deploy ships the committed version');
+  const guard = src.indexOf('releaseBlockers(root');
+  assert.ok(guard > 0, 'package-extension.mjs no longer checks the release (scripts/version-policy.mjs)');
+  assert.ok(guard < src.indexOf("'--test'"), 'the release check runs before the tests and the build');
+});
+
+test('a command-line build bumps only on master', () => {
+  const src = readFileSync(join(scripts, 'build.mjs'), 'utf8');
+  assert.match(src, /bumpAllowed\(root\)/);
+  assert.match(src, /build\(\{ bump: cliBump\(\) \}\)/);
 });

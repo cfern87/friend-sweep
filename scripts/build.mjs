@@ -7,7 +7,7 @@
 // choosing which files ship, so docs, scripts, git metadata and anything else
 // that isn't part of the extension never reach the store package.
 //
-//   npm run build                 bump patch, then build
+//   npm run build                 on main: bump patch, then build
 //   BUMP=minor npm run build      see scripts/bump-version.mjs
 //   node scripts/build.mjs --no-bump   rebuild at the current version
 //   SKIP_VERSION_BUMP=1 npm run build  same (used by the post-merge hook)
@@ -16,6 +16,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'fs';
 import { dirname, join, relative, resolve } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { bumpVersion } from './bump-version.mjs';
+import { bumpAllowed } from './version-policy.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = join(root, 'build');
@@ -78,6 +79,18 @@ export function build({ bump = true } = {}) {
   return { version, outDir };
 }
 
+/**
+ * Whether this command-line build bumps the version: not with --no-bump or
+ * SKIP_VERSION_BUMP, and only on main (scripts/version-policy.mjs, design
+ * system REL-1). A branch or worktree build keeps the current version.
+ */
+function cliBump() {
+  if (process.argv.includes('--no-bump')) return false;
+  const allowed = bumpAllowed(root);
+  if (!allowed.ok && !process.env.SKIP_VERSION_BUMP) console.log(`  Version not bumped: ${allowed.why}.`);
+  return allowed.ok;
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  build({ bump: !process.argv.includes('--no-bump') && !process.env.SKIP_VERSION_BUMP });
+  build({ bump: cliBump() });
 }

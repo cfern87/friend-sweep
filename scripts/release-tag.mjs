@@ -1,5 +1,5 @@
-// After a successful Chrome Web Store submission: commit the version bump and
-// the uploaded zip, then put an annotated tag `v<version>` on that commit.
+// After a successful Chrome Web Store submission: commit the uploaded zip
+// (and the version files, which the deploy no longer changes), then put an annotated tag `v<version>` on that commit.
 // Called by package-extension.mjs (`npm run deploy`); never pushes.
 //
 // WHY: the tag is how you find the exact source of what's live in the store.

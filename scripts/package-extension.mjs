@@ -2,16 +2,21 @@
 // Release step: build the extension, produce the Chrome Web Store upload zip at
 // <repo>/dist/<name>-<version>.zip, then upload it and submit it for review
 // (scripts/publish-extension.mjs). `npm run deploy`. On a successful submit it
-// commits the version bump + zip and tags that commit v<version>
-// (scripts/release-tag.mjs) — locally only, nothing is pushed.
+// commits the zip and tags that commit v<version> (scripts/release-tag.mjs) —
+// locally only, nothing is pushed.
+//
+// It ships the COMMITTED version and never bumps it: `npm run build` on master
+// does that, and the bump is committed with the change. It refuses a side
+// branch, uncommitted changes in what ships, and a version already released
+// from another commit (scripts/version-policy.mjs, design system REL-1).
 //
 //   --no-publish   build and zip only (what `npm run package` used to do)
 //   --staged       after approval, hold the release until you click Publish
 //   --skip-tests   don't run the test suite first (emergency only)
 //
-// Run it deliberately before a submission — NOT from a git hook. Every build
-// bumps the version, so building here, on demand, means the filename always
-// reflects the manifest that actually went into the archive.
+// Run it deliberately before a submission — NOT from a git hook. It builds
+// here, on demand, so the zip always holds the current source and its
+// filename reflects the manifest that actually went into the archive.
 //
 // Things this script exists to get right, all easy to botch by hand and
 // invisible until the Web Store rejects the upload:
@@ -32,6 +37,7 @@ import { fileURLToPath } from 'url';
 import { build } from './build.mjs';
 import { createZip } from './zip.mjs';
 import { commitAndTag } from './release-tag.mjs';
+import { releaseBlockers } from './version-policy.mjs';
 import {
   PROD_EXTENSION_ID, assertItemId, loadCredentials, publish, printSetupHelp, PublishError,
 } from './publish-extension.mjs';
@@ -69,11 +75,23 @@ function fail(message) {
   process.exit(1);
 }
 
+// Before anything else, when this will publish: the committed version may go
+// out only from master, with what ships committed, and only if it hasn't been
+// released from another commit (scripts/version-policy.mjs). The deploy no
+// longer bumps, so a change committed without its bump stops here instead of
+// reaching the store under an old number. --no-publish (zip only) skips this.
+const SHIPPED = ['manifest.json', 'background.js', 'drive.js', 'sync.js', 'license.js', 'inbound.js',
+  'content', 'dashboard', 'popup', 'shared', 'icons', 'scripts', 'test'];
+if (shouldPublish) {
+  const committed = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8')).version;
+  const reasons = releaseBlockers(root, committed, { paths: SHIPPED });
+  if (reasons.length) fail(`Not deploying v${committed}:\n    - ${reasons.join('\n    - ')}`);
+}
+
 // 0. The FULL test suite must pass before anything is built, packaged or
 //    uploaded — the same rule as the CRM's deploy. Feature work runs only the
 //    tests it adds or touches; the deploy (nightly) runs everything, so what
-//    those narrower runs missed is caught before it ships. Runs before the
-//    build, so a failing suite doesn't leave a version bump behind.
+//    those narrower runs missed is caught before it ships.
 //    --skip-tests is for an emergency only.
 if (!args.has('--skip-tests')) {
   console.log('  Running the full test suite ...\n');
@@ -86,10 +104,10 @@ if (!args.has('--skip-tests')) {
   }
 }
 
-// 1. Build — which bumps the version, like every build (SKIP_VERSION_BUMP=1 to
-//    re-package the current version).
+// 1. Build at the committed version. A deploy never bumps (design system
+//    REL-1): `npm run build` on master did, and the bump was committed.
 console.log('  Building extension ...\n');
-const { version, outDir: buildDir } = build({ bump: !process.env.SKIP_VERSION_BUMP });
+const { version, outDir: buildDir } = build({ bump: false });
 
 // 2. Read the built manifest and strip `key` for the packaged copy only.
 const manifest = JSON.parse(readFileSync(join(buildDir, 'manifest.json'), 'utf8'));
@@ -157,7 +175,7 @@ if (shouldPublish) {
     process.exit(1);
   }
 
-  // 7. Record what went out: commit the version bump + zip, tag it v<version>.
+  // 7. Record what went out: commit the zip, tag it v<version>.
   commitAndTag({
     root,
     version,
